@@ -9,7 +9,7 @@
 // state for itself.
 
 import { ringMetrics, runLength, ringWithVoidsMetrics, toPixels } from "./geometry.js";
-import { numOrNull } from "./num.js";
+import { numOrNull, isFiniteNum } from "./num.js";
 import { parseWallHeight } from "./model.js";
 
 /**
@@ -152,7 +152,9 @@ export function needsMetrics(shape) {
     case "deduct":
       return c.area_sf == null && n >= 3;
     case "surface_area":
-      return !c.area_sf && n >= 2;
+      // A wall needs BOTH its numbers. A measured 0 SF is a number (a wall at
+      // a stated height of 0), not a gap; a missing length or area is a gap.
+      return n >= 2 && (!isFiniteNum(c.area_sf) || !isFiniteNum(c.perimeter_lf));
     case "linear":
       return c.perimeter_lf == null && n >= 2;
     default:

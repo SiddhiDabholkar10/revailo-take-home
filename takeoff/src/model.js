@@ -75,10 +75,14 @@
 //
 //   Number(height_ft) finite and > 0        its own height
 //   0 or NaN (absent, null, "", "0", "abc") follows the condition
-//   negative or infinite                    impossible: refused, never priced
+//   negative or infinite                    impossible (see below)
 //
-// An "override" with no usable height is refused the same way. Neither case
-// ever falls back to the condition's height in silence.
+// Load (`parseTakeoffDocument`) writes that state down explicitly and keeps
+// the wall's saved quantities. Two records have no valid height to keep:
+// an older height that is negative or infinite, and an "override" with no
+// usable height. Load moves those to their condition's height, re-prices
+// them and says so in a note. Anywhere else (`resolveWallHeight`) they are
+// refused. Neither ever falls back to the condition's height in silence.
 //
 // New input goes through `parseWallHeight` below.
 //

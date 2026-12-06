@@ -204,8 +204,9 @@ export class Session {
   }
 
   static load(raw) {
-    const { doc, notes } = parseTakeoffDocument(raw);
-    const { shapes, healed } = healDocument(doc);
+    const { doc, notes: parseNotes } = parseTakeoffDocument(raw);
+    const { shapes, healed, notes: healNotes } = healDocument(doc);
+    const notes = [...parseNotes, ...healNotes];
     const session = new Session({
       projectName: doc.project_name,
       units: doc.units,
