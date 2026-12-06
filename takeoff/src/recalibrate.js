@@ -10,38 +10,27 @@ import { priceShape } from "./pricing.js";
 /**
  * Reprice one sheet's shapes for a new scale, as a unit.
  *
+ * Every dimensional shape is priced afresh from its unchanged vertices at the
+ * new scale. The cached numbers are never scaled: they are rounded, an area
+ * goes with the SQUARE of the scale, and a linear run's vertical legs and a
+ * wall's height are not measured off the drawing at all, so no single ratio
+ * applied to the cache gives the right answer.
+ *
  * @param shapes        every shape on the sheet
  * @param dims          the sheet's logical image size
  * @param feetPerPx     the NEW scale
  * @param conditions    all conditions (for the defaults a shape inherits)
- * @param prevFeetPerPx the scale being replaced, when it is known
+ * @param prevFeetPerPx the scale being replaced. Accepted so existing callers
+ *                      keep working; no longer used (see above).
  */
 export function repriceSheet(shapes, dims, feetPerPx, conditions, prevFeetPerPx = null) {
   const byId = new Map(shapes.map((s) => [s.id, s]));
   const conds = new Map((conditions || []).map((c) => [c.id, c]));
 
-  // Fast path. A calibration change does not touch a single vertex, so when
-  // we know the scale we are coming FROM we can rescale the cached numbers
-  // instead of walking every ring again. On a dense sheet this is the
-  // difference between an instant recalibrate and a visible stall.
-  const prev = Number(prevFeetPerPx);
-  const ratio = Number.isFinite(prev) && prev > 0 ? Number(feetPerPx) / prev : null;
-
   return shapes.map((shape) => {
     if (shape.measure_role === "count") return shape;
 
-    let computed;
-    if (ratio != null && shape.computed) {
-      const c = shape.computed;
-      computed = {
-        ...c,
-        ...(c.area_sf != null ? { area_sf: +(c.area_sf * ratio).toFixed(2) } : {}),
-        ...(c.perimeter_lf != null ? { perimeter_lf: +(c.perimeter_lf * ratio).toFixed(2) } : {}),
-      };
-    } else {
-      computed = priceShape(shape, dims, feetPerPx, conds.get(shape.condition_id));
-    }
-
+    const computed = priceShape(shape, dims, feetPerPx, conds.get(shape.condition_id));
     const next = { ...shape, computed };
 
     // A deduct that was reconciled into a parent carries the parent's frozen
