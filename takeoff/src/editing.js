@@ -6,8 +6,8 @@
 // Every operation here returns NEW records; nothing mutates in place. The
 // caller owns the shape list.
 
-import { priceShape } from "./pricing.js";
-import { mintId } from "./model.js";
+import { priceShape, resolveWallHeight } from "./pricing.js";
+import { mintId, parseWallHeight } from "./model.js";
 
 /**
  * Lift a shape onto the clipboard. The clipboard entry is deliberately not a
@@ -78,36 +78,44 @@ export function duplicateShape(shape, sheet, conditions, offset = 0.03) {
 }
 
 /**
- * Give one wall its own height.
+ * Give one wall its own height. 0 is a height: zero wall area, length kept.
  *
- * @param heightFt the height in internal FEET
+ * @param heightFt the height in internal FEET: a number, or plain numeric
+ *   text (see `parseWallHeight`). Stored as a number.
  */
 export function setWallHeight(shape, heightFt, sheet, cond) {
   if (shape.measure_role !== "surface_area") {
     throw new Error("Only a wall measurement carries a height.");
   }
-  const h = Number(heightFt);
-  if (!Number.isFinite(h) || h < 0) {
+  const h = parseWallHeight(heightFt);
+  if (h === null) {
     throw new Error("A wall height must be a finite, non-negative number of feet.");
   }
   const next = { ...shape, height_ft: h, height_source: "override" };
   return { ...next, computed: priceShape(next, sheet.dims, sheet.feet_per_px, cond) };
 }
 
-/** Put a wall back on its condition's height. */
+/**
+ * Put a wall back on its condition's height. The wall keeps no height of its
+ * own afterwards: `height_ft` is removed, not zeroed, because 0 is a height.
+ */
 export function clearWallHeight(shape, sheet, cond) {
   if (shape.measure_role !== "surface_area") return shape;
-  const next = { ...shape, height_ft: 0, height_source: "condition" };
+  const { height_ft: _ownHeight, ...rest } = shape;
+  const next = { ...rest, height_source: "condition" };
   return { ...next, computed: priceShape(next, sheet.dims, sheet.feet_per_px, cond) };
 }
 
 /**
  * Change a condition's default wall height and re-flow the walls that follow
  * it. Sheets are keyed by id so each wall reprices against its own scale.
+ *
+ * A wall with a height of its own is returned untouched, the same record:
+ * the condition's height does not reach it, so nothing about it may move.
  */
 export function changeConditionHeight(conditions, shapes, conditionId, heightFt, sheets) {
-  const h = Number(heightFt);
-  if (!Number.isFinite(h) || h < 0) {
+  const h = parseWallHeight(heightFt);
+  if (h === null) {
     throw new Error("A condition height must be a finite, non-negative number of feet.");
   }
   const nextConditions = conditions.map((c) =>
@@ -119,11 +127,13 @@ export function changeConditionHeight(conditions, shapes, conditionId, heightFt,
   const nextShapes = shapes.map((s) => {
     if (s.condition_id !== conditionId) return s;
     if (s.measure_role !== "surface_area") return s;
+    const cond = condById.get(s.condition_id);
+    if (resolveWallHeight(s, cond).source === "override") return s;
     const sheet = sheetById.get(s.sheet_id);
     if (!sheet || !sheet.feet_per_px) return s;
     return {
       ...s,
-      computed: priceShape(s, sheet.dims, sheet.feet_per_px, condById.get(s.condition_id)),
+      computed: priceShape(s, sheet.dims, sheet.feet_per_px, cond),
     };
   });
 

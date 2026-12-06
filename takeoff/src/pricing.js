@@ -10,6 +10,7 @@
 
 import { ringMetrics, runLength, ringWithVoidsMetrics, toPixels } from "./geometry.js";
 import { numOrNull } from "./num.js";
+import { parseWallHeight } from "./model.js";
 
 /**
  * The vertical legs a linear run carries: rise and drop, in feet.
@@ -36,16 +37,55 @@ export function linearVerticalFt(shape, cond) {
 }
 
 /**
- * The height, in feet, that a wall (surface_area) measurement is quantified
- * at.
+ * The height a wall (surface_area) measurement is quantified at, and where it
+ * came from. The ONE place a wall's height is decided: pricing, the readout,
+ * the breakdown, the CSV and the agent API all read it from here, so no two
+ * surfaces can quote different heights for the same wall.
  *
- * A wall takes its condition's height by default. A wall may also carry a
- * height of its own -- see `height_ft` / `height_source` on the shape record
- * in `model.js`.
+ * See "Wall height" in `model.js` for the record states. A stated 0 is a
+ * height. A wall that claims a height of its own but carries no usable value,
+ * or an older wall whose height is impossible, throws: substituting the
+ * condition's height there would quietly price a wall at a number nobody
+ * stated.
+ *
+ * @returns {{ height_ft: number, source: "condition" | "override" }}
  */
+export function resolveWallHeight(shape, cond) {
+  const fromCondition = () => ({ height_ft: Number(cond?.height_ft) || 0, source: "condition" });
+  const src = shape?.height_source;
+  const who = shape?.id ? `Wall ${shape.id}` : "A wall";
+
+  if (src === "condition") return fromCondition();
+
+  if (src === "override") {
+    const own = parseWallHeight(shape.height_ft);
+    if (own === null) {
+      throw new Error(
+        `${who} states its own height but carries no usable value (${String(shape.height_ft)}).`,
+      );
+    }
+    return { height_ft: own, source: "override" };
+  }
+
+  // Only an ABSENT source marks an older record. A source that is present but
+  // is not one of the two states (null and "" included) is a broken record;
+  // `validateShape` refuses it at load for the same reason.
+  if (src !== undefined) {
+    throw new Error(`${who} has an unknown height_source ${JSON.stringify(src)}.`);
+  }
+
+  // An older record, written before height_source existed: read it exactly as
+  // the old pricer did (`Number(height_ft) || condition`), so its saved
+  // quantities still describe it.
+  const v = Number(shape?.height_ft);
+  if (!v) return fromCondition(); // absent, null, "", 0, "0", unreadable text
+  if (Number.isFinite(v) && v > 0) return { height_ft: v, source: "override" };
+  throw new Error(`${who} carries an impossible height (${String(shape.height_ft)}).`);
+}
+
+/** The height, in feet, a wall is quantified at. See `resolveWallHeight`. */
 export function wallHeightFt(shape, cond) {
-  const own = Number(shape?.height_ft);
-  return own || Number(cond?.height_ft) || 0;
+  return resolveWallHeight(shape, cond).height_ft;
 }
 
 /**
