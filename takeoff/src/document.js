@@ -185,6 +185,20 @@ function settleWallHeight(shape, sheet, cond, notes) {
 /** A wall with no `computed`: not yet priced, so it adds nothing to a total. */
 const unpriced = ({ computed: _computed, ...rest }) => rest;
 
+/**
+ * Price a shape during load. A load cannot refuse a file, so a shape that
+ * `priceShape` cannot make finite is reported and left unpriced: `null`.
+ */
+function priceAtLoad(shape, sheet, cond, notes) {
+  try {
+    return priceShape(shape, sheet.dims, sheet.feet_per_px, cond);
+  } catch (e) {
+    if (!(e instanceof RangeError)) throw e;
+    notes.push(`${e.message} It is left unpriced (out of every total).`);
+    return null;
+  }
+}
+
 const NO_SCALE = "its sheet has no scale yet, so the wall is left unpriced (out of every " +
   "total) until one is set";
 
@@ -198,7 +212,8 @@ function repairToCondition(follows, stored, sheet, cond, where, notes) {
       `Confirm or set this wall's height.`);
     return unpriced(follows);
   }
-  const computed = priceShape(follows, sheet.dims, sheet.feet_per_px, cond);
+  const computed = priceAtLoad(follows, sheet, cond, notes);
+  if (computed === null) return unpriced(follows);
   notes.push(`${what}: wall area ${oldArea} SF -> ${computed.area_sf} SF. ` +
     `Confirm or set this wall's height.`);
   return { ...follows, computed };
@@ -215,8 +230,9 @@ function checkStrayHeight(follows, stored, sheet, cond, where, notes) {
   if (!saved || saved.area_sf == null || saved.perimeter_lf == null) return follows; // healed later
   const scaled = Boolean(sheet && sheet.feet_per_px);
   const fresh = scaled
-    ? priceShape(follows, sheet.dims, sheet.feet_per_px, cond)
+    ? priceAtLoad(follows, sheet, cond, notes)
     : { area_sf: 0, perimeter_lf: 0 }; // what any wall measures without a scale
+  if (fresh === null) return unpriced(follows);
   if (fresh.area_sf === saved.area_sf && fresh.perimeter_lf === saved.perimeter_lf) return follows;
   const what = `${where} was saved as following its condition but also carried a height of ` +
     `its own (${JSON.stringify(stored)})`;
@@ -287,8 +303,12 @@ export function healDocument(doc) {
       return rest;
     }
     if (!needsMetrics(s) || !scaled) return s;
+    const computed = priceAtLoad(s, sheet, cond, notes);
+    if (computed === null) {
+      const { computed: _computed, ...rest } = s;
+      return rest;
+    }
     healed += 1;
-    const computed = priceShape(s, sheet.dims, sheet.feet_per_px, cond);
     if (partialWall) {
       notes.push(
         `Wall ${s.id} on ${s.sheet_id} (${cond?.finish_tag || s.condition_id}) was saved with ` +

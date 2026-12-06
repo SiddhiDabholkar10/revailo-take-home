@@ -9,7 +9,7 @@
 // state for itself.
 
 import { ringMetrics, runLength, ringWithVoidsMetrics, toPixels } from "./geometry.js";
-import { numOrNull, isFiniteNum } from "./num.js";
+import { isFiniteNum } from "./num.js";
 import { parseWallHeight } from "./model.js";
 
 /**
@@ -89,12 +89,40 @@ export function wallHeightFt(shape, cond) {
 }
 
 /**
+ * True when every quantity a pricing produced is a finite number. A finite
+ * height can still overflow once multiplied by a length; a quantity that is
+ * Infinity or NaN must never be stored (JSON writes it as null).
+ */
+export function isFinitePrice(computed) {
+  return Object.values(computed || {}).every((v) => Number.isFinite(v));
+}
+
+/**
  * Price one shape against one sheet's scale.
+ *
+ * Every quantity this returns is a finite number. A shape whose quantities
+ * would come out Infinity or NaN (a finite but huge height or vertex, times a
+ * length) throws a RangeError instead: no caller may store such a number,
+ * and checking here covers every path that prices (set, clear, condition
+ * change, reassign, paste, recalibrate, commit, load) at once.
  *
  * @returns {{ area_sf?: number, perimeter_lf?: number, count?: number,
  *             plan_lf?: number, vertical_lf?: number }}
  */
 export function priceShape(shape, dims, feetPerPx, cond) {
+  const computed = measureShape(shape, dims, feetPerPx, cond);
+  if (!isFinitePrice(computed)) {
+    throw new RangeError(
+      `Measurement ${shape?.id ?? "(new)"} cannot be priced: a quantity comes out too large ` +
+      `(${JSON.stringify(computed, (_k, v) => (typeof v === "number" ? String(v) : v))}). ` +
+      `Check its height and vertices.`,
+    );
+  }
+  return computed;
+}
+
+/** The quantities of one shape, before the finite check in `priceShape`. */
+function measureShape(shape, dims, feetPerPx, cond) {
   const pts = toPixels(shape.verts_norm, dims);
   const u = Number(feetPerPx) || 0;
 
@@ -179,8 +207,9 @@ export function describeShape(shape, cond, fmt = {}) {
     case "deduct":
       return `${tag} - -${area} SF deduct`;
     case "surface_area": {
-      const h = (numOrNull(shape.height_ft) ?? Number(cond?.height_ft)) || 0;
-      return `${tag} - ${area} SF wall (${lf} LF x ${n2(h)} ft)`;
+      const { height_ft: h, source } = resolveWallHeight(shape, cond);
+      const whose = source === "override" ? "own height" : "condition height";
+      return `${tag} - ${area} SF wall (${lf} LF x ${n2(h)} ft, ${whose})`;
     }
     case "linear":
       return `${tag} - ${lf} LF${Number(c.area_sf) > 0 ? ` - ${area} SF border` : ""}`;

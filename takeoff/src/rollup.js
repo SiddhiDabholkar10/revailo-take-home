@@ -19,6 +19,7 @@
 // export keys must remain stable.
 
 import { round2 } from "./num.js";
+import { resolveWallHeight } from "./pricing.js";
 
 /** Add one shape's contribution into an accumulator, by role. */
 export function accumulateRole(acc, shape) {
@@ -153,7 +154,8 @@ export function grandTotals(rows) {
 /**
  * Every wall and linear run of ONE condition, in draw order, so an estimator
  * can check a total the way they built it -- line by line. Pure: reads the
- * stored `computed` metrics, never re-measures.
+ * stored `computed` metrics, never re-measures. A wall's `h` is the height it
+ * was priced at and `h_source` says whose it is ("condition" or "override").
  */
 export function measurementBreakdown(shapes, conditionId, cond) {
   const rows = [];
@@ -169,10 +171,10 @@ export function measurementBreakdown(shapes, conditionId, cond) {
       });
     } else if (s.measure_role === "surface_area") {
       const lf = c.perimeter_lf || 0;
-      const h = Number(s.height_ft) || Number(cond?.height_ft) || 0;
+      const { height_ft: h, source } = resolveWallHeight(s, cond);
       rows.push({
         n: rows.length + 1, id: s.id, role: "wall",
-        lf, h, sf: c.area_sf ?? lf * h,
+        lf, h, h_source: source, sf: c.area_sf ?? lf * h,
       });
     }
   }

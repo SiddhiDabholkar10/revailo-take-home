@@ -9,15 +9,52 @@
 //   - what an operation reports is what the canvas would show. If the two can
 //     disagree, the operation is wrong.
 
-import { priceShape, describeShape } from "./pricing.js";
+import { priceShape, describeShape, resolveWallHeight } from "./pricing.js";
 import { repriceSheet } from "./recalibrate.js";
 import { rollUpConditions, rollUpBySheet, grandTotals } from "./rollup.js";
 import { setWallHeight, clearWallHeight, changeConditionHeight, duplicateShape } from "./editing.js";
 import { buildTakeoffDocument, parseTakeoffDocument, healDocument } from "./document.js";
 import { scaleFromLabel, scaleFromCalibration, scaleFromRatio, describeScale } from "./scale.js";
-import { mintId } from "./model.js";
+import { mintId, parseWallHeight } from "./model.js";
+import { heightInputToFeet } from "./units.js";
 
 export class UserError extends Error {}
+
+/**
+ * A height the caller typed, in the project's display units, as internal
+ * feet. 0 is a height. Anything `parseWallHeight` refuses (null, "",
+ * booleans, negatives, "1e3" ...) is a UserError naming what to send instead.
+ */
+function heightInFeet(value, units, what) {
+  const unit = units === "metric" ? "metres" : "feet";
+  const h = parseWallHeight(value);
+  if (h === null) throw new UserError(`${what} must be a number of 0 or more, in ${unit}.`);
+  const feet = heightInputToFeet(h, units);
+  // checked again AFTER conversion: a huge number of metres overflows feet
+  if (!Number.isFinite(feet)) throw new UserError(`${what} of ${h} ${unit} is too large.`);
+  return feet;
+}
+
+/**
+ * Run a step that prices measurements. `priceShape` refuses a quantity it
+ * cannot make finite with a RangeError; at this surface that is the caller's
+ * to fix, so it becomes a UserError. Every operation computes before it
+ * assigns, so a refusal leaves the session unchanged.
+ */
+function priced(step) {
+  try {
+    return step();
+  } catch (e) {
+    if (e instanceof RangeError) throw new UserError(e.message);
+    throw e;
+  }
+}
+
+/** A wall's height for the tool surface: the one it was priced at, and its source. */
+function wallHeightReport(shape, cond) {
+  const { height_ft, source } = resolveWallHeight(shape, cond);
+  return { height_ft, height_source: source };
+}
 
 /** An in-memory project the tools operate on. */
 export class Session {
@@ -75,7 +112,8 @@ export class Session {
         "This sheet carries human-reviewed measurements. Recalibrate it in the canvas.",
       );
     }
-    const repriced = repriceSheet(onSheet, sheet.dims, resolved.feet_per_px, this.conditions, prev);
+    const repriced = priced(() =>
+      repriceSheet(onSheet, sheet.dims, resolved.feet_per_px, this.conditions, prev));
     const byId = new Map(repriced.map((s) => [s.id, s]));
     this.shapes = this.shapes.map((s) => byId.get(s.id) ?? s);
 
@@ -94,11 +132,28 @@ export class Session {
 
   // -- measurements --------------------------------------------------------
 
+  /**
+   * Add one measurement. `height_ft` (walls only) is a wall's own height in
+   * FEET, whatever the project's display units; leave it out and the wall
+   * follows its condition's height.
+   */
   commit_measurement({ sheet_id, condition_id, measure_role, verts_norm, label, height_ft }) {
     const sheet = this.sheet(sheet_id);
     const cond = this.condition(condition_id);
     if (!Array.isArray(verts_norm) || verts_norm.length < 1) {
       throw new UserError("verts_norm must carry at least one vertex.");
+    }
+    let heightFields = {};
+    if (measure_role === "surface_area") {
+      if (height_ft === undefined) {
+        heightFields = { height_source: "condition" };
+      } else {
+        const h = parseWallHeight(height_ft);
+        if (h === null) throw new UserError("height_ft must be a number of feet, 0 or more.");
+        heightFields = { height_source: "override", height_ft: h };
+      }
+    } else if (height_ft !== undefined) {
+      throw new UserError("Only a wall measurement carries a height.");
     }
     const shape = {
       id: mintId("shp"),
@@ -107,24 +162,27 @@ export class Session {
       measure_role,
       verts_norm,
       ...(label ? { label } : {}),
-      ...(height_ft !== undefined ? { height_ft, height_source: "override" } : {}),
+      ...heightFields,
       origin: { method: "agent_v1", actor: "agent", reviewed: false },
     };
-    shape.computed = priceShape(shape, sheet.dims, sheet.feet_per_px, cond);
+    shape.computed = priced(() => priceShape(shape, sheet.dims, sheet.feet_per_px, cond));
     this.shapes.push(shape);
     return { id: shape.id, computed: shape.computed };
   }
 
   /**
-   * Set one wall's own height, in the project's display units.
+   * Set one wall's own height, in the project's display units. 0 is a
+   * height: zero wall area, the length still counts.
    */
   set_measurement_height({ shape_id, height }) {
     const shape = this.shape(shape_id);
+    if (shape.measure_role !== "surface_area") {
+      throw new UserError("Only a wall measurement carries a height.");
+    }
     const sheet = this.sheet(shape.sheet_id);
     const cond = this.condition(shape.condition_id);
-    if (!height) throw new UserError("Provide a wall height.");
-    const feet = this.units === "metric" ? Number(height) / 0.3048 : Number(height);
-    const next = setWallHeight(shape, feet, sheet, cond);
+    const feet = heightInFeet(height, this.units, "A wall height");
+    const next = priced(() => setWallHeight(shape, feet, sheet, cond));
     this.shapes = this.shapes.map((s) => (s.id === shape_id ? next : s));
     return { id: shape_id, computed: next.computed };
   }
@@ -134,15 +192,17 @@ export class Session {
     const shape = this.shape(shape_id);
     const sheet = this.sheet(shape.sheet_id);
     const cond = this.condition(shape.condition_id);
-    const next = clearWallHeight(shape, sheet, cond);
+    const next = priced(() => clearWallHeight(shape, sheet, cond));
     this.shapes = this.shapes.map((s) => (s.id === shape_id ? next : s));
     return { id: shape_id, computed: next.computed };
   }
 
+  /** Set a condition's wall height, in the project's display units. */
   set_condition_height({ condition_id, height }) {
     this.condition(condition_id);
-    const feet = this.units === "metric" ? Number(height) / 0.3048 : Number(height);
-    const res = changeConditionHeight(this.conditions, this.shapes, condition_id, feet, this.sheets);
+    const feet = heightInFeet(height, this.units, "A condition height");
+    const res = priced(() =>
+      changeConditionHeight(this.conditions, this.shapes, condition_id, feet, this.sheets));
     this.conditions = res.conditions;
     this.shapes = res.shapes;
     return { condition_id, height_ft: feet };
@@ -151,7 +211,7 @@ export class Session {
   duplicate_measurement({ shape_id }) {
     const shape = this.shape(shape_id);
     const sheet = this.sheet(shape.sheet_id);
-    const made = duplicateShape(shape, sheet, this.conditions);
+    const made = priced(() => duplicateShape(shape, sheet, this.conditions));
     this.shapes.push(...made);
     return { ids: made.map((s) => s.id) };
   }
@@ -170,9 +230,8 @@ export class Session {
           measure_role: s.measure_role,
           label: s.label,
           computed: s.computed,
-          ...(s.measure_role === "surface_area"
-            ? { height_ft: Number(cond?.height_ft) || 0 }
-            : {}),
+          // the height the wall was priced at, in feet, and whose it is
+          ...(s.measure_role === "surface_area" ? wallHeightReport(s, cond) : {}),
           describe: describeShape(s, cond),
         };
       });

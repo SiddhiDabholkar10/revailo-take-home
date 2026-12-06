@@ -96,6 +96,8 @@ export function duplicateShape(shape, sheet, conditions, offset = 0.03) {
 
 /**
  * Give one wall its own height. 0 is a height: zero wall area, length kept.
+ * Throws a RangeError (from `priceShape`), changing nothing, if the height is
+ * too large to give the wall a finite area.
  *
  * @param heightFt the height in internal FEET: a number, or plain numeric
  *   text (see `parseWallHeight`). Stored as a number.
@@ -129,6 +131,8 @@ export function clearWallHeight(shape, sheet, cond) {
  *
  * A wall with a height of its own is returned untouched, the same record:
  * the condition's height does not reach it, so nothing about it may move.
+ * Throws a RangeError (from `priceShape`), changing nothing, if the height is
+ * too large to give a following wall a finite area.
  */
 export function changeConditionHeight(conditions, shapes, conditionId, heightFt, sheets) {
   const h = parseWallHeight(heightFt);
@@ -148,10 +152,7 @@ export function changeConditionHeight(conditions, shapes, conditionId, heightFt,
     if (resolveWallHeight(s, cond).source === "override") return s;
     const sheet = sheetById.get(s.sheet_id);
     if (!sheet || !sheet.feet_per_px) return s;
-    return {
-      ...s,
-      computed: priceShape(s, sheet.dims, sheet.feet_per_px, cond),
-    };
+    return { ...s, computed: priceShape(s, sheet.dims, sheet.feet_per_px, cond) };
   });
 
   return { conditions: nextConditions, shapes: nextShapes };
