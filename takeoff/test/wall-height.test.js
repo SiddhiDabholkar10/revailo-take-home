@@ -13,7 +13,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { priceShape, resolveWallHeight, wallHeightFt } from "../src/pricing.js";
 import { parseWallHeight, validateShape } from "../src/model.js";
-import { setWallHeight, clearWallHeight, changeConditionHeight } from "../src/editing.js";
+import {
+  setWallHeight, clearWallHeight, changeConditionHeight,
+  copyShape, pasteShapes, duplicateShape, reassignCondition,
+} from "../src/editing.js";
 
 const sheet = { sheet_id: "A101", dims: { w: 1000, h: 1000 }, feet_per_px: 0.1 };
 const wallCond = { id: "c-wall", finish_tag: "P-2", height_ft: 9 };
@@ -210,3 +213,89 @@ test("changing a condition's height takes the same inputs as a wall's", () => {
       /finite, non-negative/, JSON.stringify(bad));
   }
 });
+
+// -- a wall's height travels with it ----------------------------------------
+// Copy, duplicate, paste and reassignment carry the height STATE: a wall that
+// follows its condition still follows one, a wall with its own height keeps
+// it (0 included). Only what is measured off the drawing is re-measured.
+
+const sheetB = { sheet_id: "A102", dims: { w: 1000, h: 1000 }, feet_per_px: 0.2 }; // 300 px = 60 LF
+
+/** The height fields of a record, exactly as stored. */
+const heightState = (s) => ({
+  height_source: s.height_source,
+  has_height_ft: "height_ft" in s,
+  height_ft: s.height_ft,
+});
+const FOLLOWS = { height_source: "condition", has_height_ft: false, height_ft: undefined };
+const OWN = (h) => ({ height_source: "override", has_height_ft: true, height_ft: h });
+
+test("a copy carries a wall's height state explicitly", () => {
+  assert.deepEqual(heightState(copyShape(follower())), FOLLOWS);
+  assert.deepEqual(heightState(copyShape(own(0))), OWN(0));
+  assert.deepEqual(heightState(copyShape(own(12))), OWN(12));
+});
+
+test("a copy of an older wall writes down what that wall meant", () => {
+  assert.deepEqual(heightState(copyShape(wall({}))), FOLLOWS, "no height: follows");
+  assert.deepEqual(heightState(copyShape(wall({ height_ft: 0 }))), FOLLOWS, "0 was billed at the condition");
+  assert.deepEqual(heightState(copyShape(wall({ height_ft: "12" }))), OWN(12), "stored as a number");
+});
+
+test("pasting onto the same sheet keeps the height state and the numbers", () => {
+  const [f, z, t] = pasteShapes([copyShape(follower()), copyShape(own(0)), copyShape(own(12))],
+    sheet, conditions);
+  assert.deepEqual(heightState(f), FOLLOWS);
+  assert.deepEqual(heightState(z), OWN(0));
+  assert.deepEqual(heightState(t), OWN(12));
+  assert.deepEqual(f.computed, { area_sf: LF * 9, perimeter_lf: LF });
+  assert.deepEqual(z.computed, { area_sf: 0, perimeter_lf: LF }, "a pasted zero stays zero");
+  assert.deepEqual(t.computed, { area_sf: LF * 12, perimeter_lf: LF });
+});
+
+test("pasting onto a sheet at another scale re-measures the length, not the height", () => {
+  const LF_B = 60; // the same 300 px at 0.2 ft/px
+  const [f, z, t] = pasteShapes([copyShape(follower()), copyShape(own(0)), copyShape(own(12))],
+    sheetB, conditions);
+  assert.deepEqual(heightState(z), OWN(0));
+  assert.deepEqual(heightState(t), OWN(12));
+  assert.deepEqual(f.computed, { area_sf: LF_B * 9, perimeter_lf: LF_B });
+  assert.deepEqual(z.computed, { area_sf: 0, perimeter_lf: LF_B });
+  assert.deepEqual(t.computed, { area_sf: LF_B * 12, perimeter_lf: LF_B });
+});
+
+test("a duplicate keeps the height state of the wall it copies", () => {
+  assert.deepEqual(heightState(duplicateShape(follower(), sheet, conditions)[0]), FOLLOWS);
+  const [z] = duplicateShape(own(0), sheet, conditions);
+  assert.deepEqual(heightState(z), OWN(0));
+  assert.equal(z.computed.area_sf, 0);
+  assert.deepEqual(heightState(duplicateShape(own(12), sheet, conditions)[0]), OWN(12));
+});
+
+test("pasted walls still behave by their state when the condition's height changes", () => {
+  const [f, t] = pasteShapes([copyShape(follower()), copyShape(own(12))], sheet, conditions);
+  const res = changeConditionHeight(conditions, [f, t], "c-wall", 10, [sheet]);
+  assert.equal(res.shapes[0].computed.area_sf, LF * 10, "the follower re-flows");
+  assert.equal(res.shapes[1], t, "the own-height wall is untouched");
+});
+
+test("moving a wall to another condition keeps its own height", () => {
+  const z = reassignCondition(own(0), "c-other", sheet, conditions);
+  const t = reassignCondition(own(12), "c-other", sheet, conditions);
+  assert.equal(z.condition_id, "c-other");
+  assert.deepEqual(heightState(z), OWN(0));
+  assert.deepEqual(z.computed, { area_sf: 0, perimeter_lf: LF });
+  assert.deepEqual(heightState(t), OWN(12));
+  assert.deepEqual(t.computed, { area_sf: LF * 12, perimeter_lf: LF });
+});
+
+test("a following wall moved to another condition takes that condition's height", () => {
+  const moved = reassignCondition(follower(), "c-other", sheet, conditions);
+  assert.deepEqual(heightState(moved), FOLLOWS);
+  assert.deepEqual(moved.computed, { area_sf: LF * 14, perimeter_lf: LF });
+  // an older follower saved with height_ft 0 comes out explicit, not as an own 0
+  const older = reassignCondition(wall({ height_ft: 0 }), "c-other", sheet, conditions);
+  assert.deepEqual(heightState(older), FOLLOWS);
+  assert.equal(older.computed.area_sf, LF * 14);
+});
+
