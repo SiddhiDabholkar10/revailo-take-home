@@ -10,8 +10,25 @@ import { priceShape, resolveWallHeight } from "./pricing.js";
 import { mintId, parseWallHeight } from "./model.js";
 
 /**
+ * A wall's height STATE, written out explicitly: `{ height_source:
+ * "condition" }` for a wall that follows its condition, `{ height_source:
+ * "override", height_ft }` for one with a height of its own (0 included).
+ * An older record is resolved to what it meant first, so whatever this
+ * returns carries no ambiguity forward. Empty for any other role.
+ */
+function wallHeightFields(shape) {
+  if (shape?.measure_role !== "surface_area") return {};
+  const { height_ft, source } = resolveWallHeight(shape, null);
+  return source === "override"
+    ? { height_source: "override", height_ft }
+    : { height_source: "condition" };
+}
+
+/**
  * Lift a shape onto the clipboard. The clipboard entry is deliberately not a
  * whole shape: ids, provenance and cut-out links do not travel with a copy.
+ * A wall's height state does travel: the height is not measured off the
+ * drawing, so nothing about a paste can change it.
  */
 export function copyShape(shape) {
   if (!shape) return null;
@@ -22,7 +39,7 @@ export function copyShape(shape) {
     verts_norm_voids: (shape.verts_norm_voids || []).map((r) => r.map((v) => [...v])),
     label: shape.label,
     from_sheet: shape.sheet_id,
-    ...(shape.height_ft ? { height_ft: shape.height_ft } : {}),
+    ...wallHeightFields(shape),
     ...(shape.rise_ft != null ? { rise_ft: shape.rise_ft } : {}),
     ...(shape.drop_ft != null ? { drop_ft: shape.drop_ft } : {}),
   };
@@ -58,7 +75,7 @@ export function pasteShapes(clipboard, target, conditions, offset = 0.03) {
       verts_norm: verts,
       ...(voids.length ? { verts_norm_voids: voids } : {}),
       ...(entry.label ? { label: entry.label } : {}),
-      ...(entry.height_ft ? { height_ft: entry.height_ft } : {}),
+      ...wallHeightFields(entry),
       ...(entry.rise_ft != null ? { rise_ft: entry.rise_ft } : {}),
       ...(entry.drop_ft != null ? { drop_ft: entry.drop_ft } : {}),
       origin: { method: "manual", copied: true },
@@ -142,11 +159,17 @@ export function changeConditionHeight(conditions, shapes, conditionId, heightFt,
 
 /**
  * Move a measurement to a different condition. The measurement keeps its
- * geometry and its own stated values; what it inherits changes.
+ * geometry and its own stated values; what it inherits changes. A wall with
+ * its own height keeps it; a wall that follows its condition now follows the
+ * new one.
  */
 export function reassignCondition(shape, conditionId, sheet, conditions) {
   const conds = new Map((conditions || []).map((c) => [c.id, c]));
-  const next = { ...shape, condition_id: conditionId };
+  let next = { ...shape, condition_id: conditionId };
+  if (shape.measure_role === "surface_area") {
+    const { height_ft: _h, height_source: _s, ...rest } = next;
+    next = { ...rest, ...wallHeightFields(shape) };
+  }
   return {
     ...next,
     computed: priceShape(next, sheet.dims, sheet.feet_per_px, conds.get(conditionId)),
