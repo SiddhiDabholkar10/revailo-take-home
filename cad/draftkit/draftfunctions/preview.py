@@ -66,10 +66,10 @@ class PreviewSession:
     """
 
     def __init__(self, objects, label="Preview"):
-        if isinstance(objects, list):
-            self.objects = utils.filter_objects(utils.get_group_contents(objects))
-        else:
-            self.objects = [objects]
+        # one object is a set of one: it goes through the same group
+        # expansion and filtering as a list, exactly as move / rotate do
+        selection = objects if isinstance(objects, list) else [objects]
+        self.objects = utils.filter_objects(utils.get_group_contents(selection))
 
         if not self.objects:
             raise ValueError("A preview needs at least one object.")
@@ -84,6 +84,13 @@ class PreviewSession:
                 "commit or abort it before starting a preview."
             )
 
+        # A group carries no geometry of its own: its contents (already in
+        # the set) are transformed, its own placement is not, as in move /
+        # rotate.
+        self._transformed = [
+            obj for obj in self.objects
+            if not obj.isDerivedFrom("App::DocumentObjectGroup") and hasattr(obj, "Placement")
+        ]
         self.transform = App.Placement()
         self._originals = {obj.Name: App.Placement(obj.Placement) for obj in self.objects}
         self._records = self._change_records()
@@ -112,11 +119,12 @@ class PreviewSession:
         `placement * original`, where original is the placement it had when
         the session opened. Setting a new transformation replaces the last
         one, so dragging back and forth never accumulates, and an identity
-        (a zero move, a 0 deg rotation) shows the originals.
+        (a zero move, a 0 deg rotation) shows the originals. Groups in the
+        set keep their own placement; their contents are transformed.
         """
         self._check_active()
         self.transform = App.Placement(placement)
-        for obj in self.objects:
+        for obj in self._transformed:
             obj.Placement = self.transform * self._originals[obj.Name]
         self.document.recompute()
         return self
