@@ -325,6 +325,10 @@ def circ_placements(base_placement, r_distance, tan_distance, axis, center,
     as fit at `tan_distance` apart, rounded down to a whole multiple of
     `symmetry`. The base is the first circle, so `circle_number` 1 is the
     base alone, and zero or less is no elements at all.
+
+    The rings go around `axis`, in global coordinates, about `center` read
+    as an offset from the base's position. The base's own rotation turns
+    each copy; it does not tilt the rings.
     """
     if circle_number <= 0:
         return []
@@ -351,8 +355,13 @@ def circ_placements(base_placement, r_distance, tan_distance, axis, center,
         for ycount in range(0, n):
             npl = base_placement.copy()
             npl.translate(trans)
-            npl.rotate(npl.Rotation.inverted().multVec(center - trans),
-                       axis,
+            # `rotate` (comp=False) reads both the centre and the axis in the
+            # copy's own frame, so both are converted into it. The ring then
+            # turns about the global `axis` through base position + `center`,
+            # whatever the base's own rotation.
+            to_local = npl.Rotation.inverted()
+            npl.rotate(to_local.multVec(center - trans),
+                       to_local.multVec(axis),
                        ycount * angle)
             placements.append(npl)
 
