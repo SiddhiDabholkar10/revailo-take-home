@@ -1,11 +1,8 @@
-"""The preview session's contract, as the brief states it.
+"""The preview session's contract.
 
-A session holds ONE transformation over a set of objects. Whatever was set
-last is what the document shows, measured from where each object stood when
-the session opened, never from where an earlier preview left it.
-
-"Exactly" is meant literally: placements are compared component by
-component, with no tolerance, wherever two routes do the same arithmetic.
+A session shows ONE transformation, the last one set, measured from where
+each object stood when the session opened. "Exactly" is literal: placements
+are compared bit for bit wherever two routes do the same arithmetic.
 """
 
 import unittest
@@ -35,12 +32,9 @@ def without_records(state):
 
 
 def document_state(doc):
-    """Everything a later recompute or a reader could see, per object.
-
-    Placement, the touched flag, the derived Count / PlacementList, the
-    shape's points in global coordinates, and the proxy's record of what
-    changed since its last execute (what a later recompute acts on).
-    """
+    """Per object, everything a reader or a later recompute could see:
+    placement, touched flag, Count / PlacementList, shape points and the
+    proxy's `props_changed`."""
     state = {}
     for obj in doc.Objects:
         entry = {"placement": exact(obj.Placement), "touched": obj.isTouched}
@@ -57,11 +51,8 @@ def document_state(doc):
 
 
 def turned_placement():
-    """A non-identity placement: off the origin and turned 30 deg about Z.
-
-    Global-centre and local-centre rotations agree only on the identity,
-    so this is the placement that tells the two frames apart.
-    """
+    """Off the origin and turned 30 deg about Z: global and local rotation
+    centres disagree here, unlike on the identity."""
     return App.Placement(App.Vector(5, 7, 0), App.Rotation(App.Vector(0, 0, 1), 30))
 
 
@@ -84,19 +75,13 @@ class ShowsOneTransformation(unittest.TestCase):
     def shows_original(self, obj):
         self.assertEqual(exact(obj.Placement), exact(self.originals[obj.Name]))
 
-    def test_a_second_move_replaces_the_first(self):
-        s = begin_preview([self.a, self.b])
-        s.move(App.Vector(10, 0, 0))
-        s.move(App.Vector(3, 0, 0))
-        self.assertTrue(self.a.Placement.Base.isEqual(App.Vector(3, 0, 0), 1e-9))
-        self.assertTrue(self.b.Placement.Base.isEqual(App.Vector(8, 7, 0), 1e-9))
-        self.shows(self.b, App.Placement(App.Vector(3, 0, 0), App.Rotation()))
-
     def test_dragging_back_and_forth_does_not_accumulate(self):
         s = begin_preview([self.a, self.b])
-        for x in (1, 5, -4, 12, 7, 2):
+        for x in (10, 1, 5, -4, 12, 7, 2):
             s.move(App.Vector(x, x, 0))
+        # by hand: only the last move shows, (2, 2) from each original
         self.assertTrue(self.a.Placement.Base.isEqual(App.Vector(2, 2, 0), 1e-9))
+        self.assertTrue(self.b.Placement.Base.isEqual(App.Vector(7, 9, 0), 1e-9))
         self.shows(self.b, App.Placement(App.Vector(2, 2, 0), App.Rotation()))
 
     def test_a_rotation_replaces_a_move(self):
@@ -118,25 +103,22 @@ class ShowsOneTransformation(unittest.TestCase):
         self.shows(self.b, App.Placement(
             App.Vector(), App.Rotation(App.Vector(0, 0, 1), 30), App.Vector(0, 0, 0)))
 
-    def test_a_move_then_a_zero_move_shows_the_originals(self):
-        s = begin_preview([self.a, self.b])
-        s.move(App.Vector(10, -4, 2))
-        s.move(App.Vector(0, 0, 0))
-        self.shows_original(self.a)
-        self.shows_original(self.b)
-
-    def test_a_zero_degree_rotation_shows_the_originals(self):
-        s = begin_preview([self.a, self.b])
-        s.rotate(45, App.Vector(3, 1, 0), App.Vector(0, 0, 1))
-        s.rotate(0, App.Vector(3, 1, 0), App.Vector(0, 0, 1))
-        self.shows_original(self.a)
-        self.shows_original(self.b)
-
-    def test_a_zero_move_as_the_first_transformation_shows_the_originals(self):
-        s = begin_preview([self.a, self.b])
-        s.move(App.Vector(0, 0, 0))
-        self.shows_original(self.a)
-        self.shows_original(self.b)
+    def test_a_zero_move_or_a_zero_degree_rotation_shows_the_originals(self):
+        cases = {
+            "zero move first": [lambda s: s.move(App.Vector(0, 0, 0))],
+            "move, then zero move": [lambda s: s.move(App.Vector(10, -4, 2)),
+                                     lambda s: s.move(App.Vector(0, 0, 0))],
+            "turn, then 0 deg": [lambda s: s.rotate(45, App.Vector(3, 1, 0), App.Vector(0, 0, 1)),
+                                 lambda s: s.rotate(0, App.Vector(3, 1, 0), App.Vector(0, 0, 1))],
+        }
+        for label, steps in cases.items():
+            with self.subTest(label):
+                s = begin_preview([self.a, self.b])
+                for step in steps:
+                    step(s)
+                self.shows_original(self.a)
+                self.shows_original(self.b)
+                s.cancel()
 
 
 class ShowsTransformTimesOriginal(unittest.TestCase):
@@ -163,30 +145,14 @@ class ShowsTransformTimesOriginal(unittest.TestCase):
             self.assertEqual(exact(obj.Placement), exact(t2 * originals[obj.Name]))
         self.assertEqual(exact(s.transform), exact(t2))
 
-    def test_a_previewed_rotation_matches_rotate_about_a_global_centre(self):
-        # the same rotation, once through a preview and once through
-        # rotate(..., comp=True) on an identical document
-        centre = App.Vector(3, -2, 0)
-        axis = App.Vector(0, 0, 1)
-
-        _, pa, pb = self.build("preview-rotate")
-        s = begin_preview([pa, pb])
-        s.move(App.Vector(9, 9, 0))  # an earlier preview must leave no trace
-        s.rotate(72, centre, axis)
-
-        _, ra, rb = self.build("direct-rotate")
-        for obj in (ra, rb):
-            obj.Placement.rotate(centre, axis, 72, comp=True)
-
-        self.assertEqual(exact(pa.Placement), exact(ra.Placement))
-        self.assertEqual(exact(pb.Placement), exact(rb.Placement))
-
     def test_a_previewed_rotation_matches_the_rotate_command(self):
+        # the rotate command turns about a GLOBAL centre (comp=True)
         centre = App.Vector(-6, 4, 0)
         axis = App.Vector(0, 0, 1)
 
         _, pa, pb = self.build("preview-rotate-cmd")
         s = begin_preview([pa, pb])
+        s.move(App.Vector(9, 9, 0))  # an earlier preview must leave no trace
         s.rotate(-110, centre, axis)
 
         _, ra, rb = self.build("rotate-cmd")
@@ -196,9 +162,8 @@ class ShowsTransformTimesOriginal(unittest.TestCase):
         self.assertEqual(exact(pb.Placement), exact(rb.Placement))
 
     def test_the_rotation_centre_is_global_not_the_objects_own_frame(self):
-        # by hand: b sits at (5, 7) turned 30 deg; a half turn about the
-        # global point (5, 0) puts its origin at (5, -7), whatever b's own
-        # rotation is. A centre read in b's frame would land elsewhere.
+        # by hand: a half turn of (5, 7) about the global point (5, 0) gives
+        # (5, -7); a centre read in b's own frame would land elsewhere
         _, _, b = self.build("preview-frame")
         s = begin_preview([b])
         s.rotate(180, App.Vector(5, 0, 0), App.Vector(0, 0, 1))
@@ -206,9 +171,8 @@ class ShowsTransformTimesOriginal(unittest.TestCase):
 
 
 def build_scene(name):
-    """A panel on a turned placement, a 3-element array of it, and a second
-    panel. The array is downstream of the panel, so moving the panel changes
-    the array's derived state."""
+    """A turned panel, a 3-element array of it (downstream), and a second
+    panel."""
     doc = App.newDocument(name)
     App.ActiveDocument = doc
     panel = make_rectangle(10, 5, placement=turned_placement(), doc=doc)
@@ -233,36 +197,28 @@ class CommitIsWhatWasShown(unittest.TestCase):
         s.commit()
         self.assertEqual(document_state(self.doc), shown)
 
-    def test_commit_adds_exactly_one_undo_step_named_by_the_session(self):
-        before = self.doc.UndoNames
+    def test_commit_is_one_named_undo_step_between_before_and_committed(self):
+        before = document_state(self.doc)
+        names = self.doc.UndoNames
         s = begin_preview([self.panel, self.other], label="Move panels")
         s.move(App.Vector(1, 0, 0))
-        s.move(App.Vector(2, 0, 0))
-        s.rotate(15, App.Vector(0, 0, 0), App.Vector(0, 0, 1))
-        s.commit()
-        self.assertEqual(self.doc.UndoNames, before + ["Move panels"])
-        self.assertFalse(self.doc.HasPendingTransaction)
-
-    def test_undo_returns_the_document_to_before_the_session(self):
-        before = document_state(self.doc)
-        s = begin_preview([self.panel, self.other])
-        s.move(App.Vector(30, 0, 0))
         s.move(App.Vector(12, -3, 0))
+        s.rotate(-64, App.Vector(5, 5, 0), App.Vector(0, 0, 1))
         s.commit()
+        committed = document_state(self.doc)
+        self.assertEqual(self.doc.UndoNames, names + ["Move panels"])
+        self.assertFalse(self.doc.HasPendingTransaction)
         self.assertTrue(self.doc.undo())
-        self.assertEqual(document_state(self.doc), before)
+        self.assertEqual(document_state(self.doc), before, "undo returns to before the session")
+        self.assertTrue(self.doc.redo())
+        self.assertEqual(document_state(self.doc), committed, "redo returns to the commit")
 
     def test_undo_restores_an_edit_that_was_pending_before_the_session(self):
-        # the array's own placement was edited and not yet recomputed: it is
-        # touched, and its proxy records the change. The preview's recompute
-        # runs it. Undo restores properties and touched flags; it cannot
-        # restore the proxy's record, because a transaction keeps the proxy
-        # by reference (as FreeCAD's does) and the session is not running at
-        # undo time. A missing record is safe: the next recompute does a
-        # full rebuild instead of the placement-only shortcut. A record that
-        # claimed LESS than had changed would not be. So what is pinned is
-        # the outcome: undo, then recompute, equals the same document that
-        # never had a session, recomputed.
+        # The array has a pending, unrecomputed edit; the preview's recompute
+        # consumes its change record. Undo restores properties and touched
+        # flags but not the record (proxies are kept by reference), which is
+        # safe: it only forces a full rebuild. So the outcome is pinned: undo
+        # then recompute equals a twin that never had a session.
         twin, _, twin_array, _ = build_scene("undo-pending-twin")
         for doc, array in ((self.doc, self.array), (twin, twin_array)):
             array.Placement = App.Placement(App.Vector(1, 0, 0), App.Rotation())
@@ -286,38 +242,24 @@ class CommitIsWhatWasShown(unittest.TestCase):
         twin.recompute()
         self.assertEqual(document_state(self.doc), document_state(twin))
 
-    def test_redo_returns_the_document_to_the_committed_state(self):
-        s = begin_preview([self.panel, self.other])
-        s.rotate(-64, App.Vector(5, 5, 0), App.Vector(0, 0, 1))
-        s.commit()
-        committed = document_state(self.doc)
-        self.doc.undo()
-        self.assertTrue(self.doc.redo())
-        self.assertEqual(document_state(self.doc), committed)
-
-    def test_a_committed_move_equals_the_move_command(self):
-        s = begin_preview([self.panel, self.other])
-        s.move(App.Vector(99, 99, 0))
-        s.move(App.Vector(17, -4, 3))
-        s.commit()
-
-        doc, panel, _, other = build_scene("commit-move-cmd")
-        move([panel, other], App.Vector(17, -4, 3))
-        doc.recompute()
-
-        self.assertEqual(document_state(self.doc), document_state(doc))
-
-    def test_a_committed_rotation_equals_the_rotate_command(self):
+    def test_a_commit_equals_the_move_and_rotate_commands(self):
         centre, axis = App.Vector(-3, 8, 0), App.Vector(0, 0, 1)
-        s = begin_preview([self.panel, self.other])
-        s.rotate(140, centre, axis)
-        s.commit()
+        commands = {
+            "move": (lambda s: s.move(App.Vector(99, 99, 0)).move(App.Vector(17, -4, 3)),
+                     lambda objs: move(objs, App.Vector(17, -4, 3))),
+            "rotate": (lambda s: s.rotate(140, centre, axis),
+                       lambda objs: rotate(objs, 140, centre, axis)),
+        }
+        for name, (preview, command) in commands.items():
+            with self.subTest(name):
+                doc, panel, _, other = build_scene(f"commit-{name}")
+                preview(begin_preview([panel, other])).commit()
 
-        doc, panel, _, other = build_scene("commit-rotate-cmd")
-        rotate([panel, other], 140, centre, axis)
-        doc.recompute()
+                cmd_doc, cmd_panel, _, cmd_other = build_scene(f"{name}-cmd")
+                command([cmd_panel, cmd_other])
+                cmd_doc.recompute()
 
-        self.assertEqual(document_state(self.doc), document_state(doc))
+                self.assertEqual(document_state(doc), document_state(cmd_doc))
 
 
 class CancelRestoresExactly(unittest.TestCase):
@@ -331,13 +273,6 @@ class CancelRestoresExactly(unittest.TestCase):
         s = begin_preview([self.panel, self.other])
         s.move(App.Vector(30, 0, 0))
         s.rotate(90, App.Vector(0, 0, 0), App.Vector(0, 0, 1))
-        s.cancel()
-        self.assertEqual(document_state(self.doc), before)
-
-    def test_cancel_of_a_previewed_array_restores_it_exactly(self):
-        before = document_state(self.doc)
-        s = begin_preview([self.array])
-        s.move(App.Vector(100, 0, 0))
         s.cancel()
         self.assertEqual(document_state(self.doc), before)
 
@@ -377,8 +312,7 @@ class CancelRestoresExactly(unittest.TestCase):
         self.assertEqual(self.array.Count, fresh.Count)
 
     def test_cancel_keeps_an_edit_made_before_the_session_pending(self):
-        # an edit nobody has recomputed yet is part of the document's state;
-        # the preview's recomputes must not swallow it on cancel
+        # an unrecomputed edit must survive the preview's recomputes
         self.other.Points = [App.Vector(0, 0, 0), App.Vector(8, 0, 0), App.Vector(8, 8, 0)]
         before = document_state(self.doc)
         self.assertTrue(before[self.other.Name]["touched"])
@@ -395,38 +329,26 @@ class CancelRestoresExactly(unittest.TestCase):
 class ZeroTransformationIsATransformation(unittest.TestCase):
     """A zero move and a 0 deg rotation commit as ordinary steps."""
 
-    def setUp(self):
-        self.doc, self.panel, self.array, self.other = build_scene("zero")
-
-    def test_a_zero_move_commits_as_one_step_that_changes_nothing(self):
-        before = document_state(self.doc)
-        names = self.doc.UndoNames
-        s = begin_preview([self.panel, self.other], label="Zero move")
-        s.move(App.Vector(10, 0, 0))
-        s.move(App.Vector(0, 0, 0))
-        s.commit()
-        self.assertEqual(document_state(self.doc), before)
-        self.assertEqual(self.doc.UndoNames, names + ["Zero move"])
-        self.doc.undo()
-        self.assertEqual(document_state(self.doc), before)
-
-    def test_a_zero_degree_rotation_commits_as_one_step_that_changes_nothing(self):
-        before = document_state(self.doc)
-        names = self.doc.UndoNames
-        s = begin_preview([self.panel, self.other], label="Zero turn")
-        s.rotate(0, App.Vector(4, 4, 0), App.Vector(0, 0, 1))
-        s.commit()
-        self.assertEqual(document_state(self.doc), before)
-        self.assertEqual(self.doc.UndoNames, names + ["Zero turn"])
-
-    def test_a_zero_move_cancels_cleanly(self):
-        before = document_state(self.doc)
-        names = self.doc.UndoNames
-        s = begin_preview([self.panel])
-        s.move(App.Vector(0, 0, 0))
-        s.cancel()
-        self.assertEqual(document_state(self.doc), before)
-        self.assertEqual(self.doc.UndoNames, names)
+    def test_a_zero_move_and_a_zero_turn_end_like_any_other(self):
+        zeros = {
+            "zero move": lambda s: s.move(App.Vector(10, 0, 0)).move(App.Vector(0, 0, 0)),
+            "zero turn": lambda s: s.rotate(0, App.Vector(4, 4, 0), App.Vector(0, 0, 1)),
+        }
+        for label, drag in zeros.items():
+            for end in ("commit", "cancel"):
+                with self.subTest(f"{label}, {end}"):
+                    doc, panel, _, other = build_scene(f"zero-{end}")
+                    before = document_state(doc)
+                    names = doc.UndoNames
+                    s = drag(begin_preview([panel, other], label="Zero"))
+                    getattr(s, end)()
+                    self.assertEqual(document_state(doc), before)
+                    if end == "commit":
+                        self.assertEqual(doc.UndoNames, names + ["Zero"], "one step")
+                        doc.undo()
+                        self.assertEqual(document_state(doc), before)
+                    else:
+                        self.assertEqual(doc.UndoNames, names, "no step")
 
 
 class OneSessionOwnsTheTransaction(unittest.TestCase):
@@ -435,51 +357,22 @@ class OneSessionOwnsTheTransaction(unittest.TestCase):
     def setUp(self):
         self.doc, self.panel, self.array, self.other = build_scene("owner")
 
-    def test_the_document_reports_a_pending_transaction(self):
+    def test_the_document_reports_a_pending_transaction_and_will_not_replace_it(self):
         self.assertFalse(self.doc.HasPendingTransaction)
-        self.doc.openTransaction("edit")
-        self.assertTrue(self.doc.HasPendingTransaction)
-        self.doc.commitTransaction()
-        self.assertFalse(self.doc.HasPendingTransaction)
-        self.doc.openTransaction("edit")
-        self.doc.abortTransaction()
-        self.assertFalse(self.doc.HasPendingTransaction)
-
-    def test_a_pending_transaction_cannot_be_replaced(self):
         self.doc.openTransaction("first")
+        self.assertTrue(self.doc.HasPendingTransaction)
         self.other.Placement = App.Placement(App.Vector(0, 60, 0), App.Rotation())
         with self.assertRaises(RuntimeError):
             self.doc.openTransaction("second")
         self.doc.abortTransaction()
-        self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 50, 0), 1e-9))
-
-    def test_cancel_still_restores_after_something_tried_to_open_a_transaction(self):
-        before = document_state(self.doc)
-        names = self.doc.UndoNames
-        s = begin_preview([self.panel])
-        s.move(App.Vector(10, 0, 0))
-        with self.assertRaises(RuntimeError):
-            self.doc.openTransaction("someone else")
-        s.cancel()
-        self.assertEqual(document_state(self.doc), before)
-        self.assertEqual(self.doc.UndoNames, names)
         self.assertFalse(self.doc.HasPendingTransaction)
-
-    def test_commit_is_still_one_step_after_something_tried_to_open_a_transaction(self):
-        before = document_state(self.doc)
-        names = self.doc.UndoNames
-        s = begin_preview([self.panel], label="Move panel")
-        s.move(App.Vector(10, 0, 0))
-        with self.assertRaises(RuntimeError):
-            self.doc.openTransaction("someone else")
-        s.commit()
-        self.assertEqual(self.doc.UndoNames, names + ["Move panel"])
-        self.doc.undo()
-        self.assertEqual(document_state(self.doc), before)
+        self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 50, 0), 1e-9))
 
     def test_a_claimed_transaction_closes_only_once_its_owner_releases_it(self):
         # stand-in safeguard, not FreeCAD API: see the Document docstring
         owner, stranger = object(), object()
+        with self.assertRaises(RuntimeError, msg="only a pending transaction can be claimed"):
+            self.doc.claimTransaction(owner)
         self.doc.openTransaction("owned")
         self.doc.claimTransaction(owner)
         self.other.Placement = App.Placement(App.Vector(0, 60, 0), App.Rotation())
@@ -494,10 +387,6 @@ class OneSessionOwnsTheTransaction(unittest.TestCase):
         self.assertFalse(self.doc.HasPendingTransaction)
         self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 50, 0), 1e-9))
 
-    def test_only_a_pending_transaction_can_be_claimed(self):
-        with self.assertRaises(RuntimeError):
-            self.doc.claimTransaction(object())
-
     def give_the_document_history(self):
         """One step to undo and one to redo, both on `other`."""
         for label, y in (("earlier edit", 60), ("undone edit", 70)):
@@ -507,35 +396,40 @@ class OneSessionOwnsTheTransaction(unittest.TestCase):
             self.doc.commitTransaction()
         self.doc.undo()
 
-    def test_outside_close_attempts_during_a_session_are_refused_and_cancel_is_exact(self):
+    def test_outside_transaction_calls_during_a_session_are_refused_and_cancel_is_exact(self):
         self.give_the_document_history()
         before = document_state(self.doc)
         names = self.doc.UndoNames
         s = begin_preview([self.panel])
         s.move(App.Vector(10, 0, 0))
         shown = document_state(self.doc)
-        for outside in (self.doc.commitTransaction, self.doc.abortTransaction,
+        for outside in (lambda: self.doc.openTransaction("someone else"),
+                        self.doc.commitTransaction, self.doc.abortTransaction,
                         self.doc.undo, self.doc.redo):
             with self.assertRaises(RuntimeError):
                 outside()
-            self.assertEqual(document_state(self.doc), shown, outside.__name__)
+            self.assertEqual(document_state(self.doc), shown)
         self.assertTrue(s.is_active)
         self.assertTrue(self.doc.HasPendingTransaction)
         s.cancel()
         self.assertEqual(document_state(self.doc), before)
         self.assertEqual(self.doc.UndoNames, names)
-        # the history the session sat on top of is intact
+        # the history the session sat on top of is intact and usable again
         self.assertTrue(self.doc.redo())
         self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 70, 0), 1e-9))
+        self.assertTrue(self.doc.undo())
+        self.assertTrue(self.doc.undo())
+        self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 50, 0), 1e-9))
 
-    def test_outside_close_attempts_during_a_session_are_refused_and_commit_is_once(self):
+    def test_outside_transaction_calls_during_a_session_are_refused_and_commit_is_once(self):
         self.give_the_document_history()
         before = document_state(self.doc)
         names = self.doc.UndoNames
         s = begin_preview([self.panel], label="Move panel")
         s.move(App.Vector(10, 0, 0))
         shown = document_state(self.doc)
-        for outside in (self.doc.commitTransaction, self.doc.abortTransaction,
+        for outside in (lambda: self.doc.openTransaction("someone else"),
+                        self.doc.commitTransaction, self.doc.abortTransaction,
                         self.doc.undo, self.doc.redo):
             with self.assertRaises(RuntimeError):
                 outside()
@@ -544,13 +438,6 @@ class OneSessionOwnsTheTransaction(unittest.TestCase):
         self.assertEqual(self.doc.UndoNames, names + ["Move panel"])
         self.doc.undo()
         self.assertEqual(document_state(self.doc), before)
-
-    def test_undo_and_redo_work_again_once_the_session_ends(self):
-        self.give_the_document_history()
-        begin_preview([self.panel]).move(App.Vector(10, 0, 0)).cancel()
-        self.assertTrue(self.doc.undo())
-        self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 50, 0), 1e-9))
-        self.assertTrue(self.doc.redo())
 
     def test_a_session_is_refused_while_the_document_has_a_pending_transaction(self):
         self.doc.openTransaction("user edit")
@@ -565,19 +452,16 @@ class OneSessionOwnsTheTransaction(unittest.TestCase):
         self.doc.undo()
         self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 50, 0), 1e-9))
 
-    def test_a_second_session_is_refused_while_one_is_open(self):
+    def test_one_session_at_a_time_and_a_new_one_once_it_ends(self):
         first = begin_preview([self.panel])
         first.move(App.Vector(10, 0, 0))
         with self.assertRaises(RuntimeError):
             begin_preview([self.other])
         self.assertTrue(first.is_active)
         self.assertTrue(self.panel.Placement.Base.isEqual(App.Vector(15, 7, 0), 1e-9))
-
-    def test_a_new_session_can_open_once_the_last_one_ended(self):
-        begin_preview([self.panel]).commit()
+        first.commit()
         begin_preview([self.panel]).cancel()
-        s = begin_preview([self.panel])
-        self.assertTrue(s.is_active)
+        self.assertTrue(begin_preview([self.panel]).is_active)
 
     def test_a_selection_spanning_two_documents_is_refused(self):
         doc2 = App.newDocument("owner-2")
@@ -596,11 +480,8 @@ class OneSessionOwnsTheTransaction(unittest.TestCase):
 
 
 def build_grouped(name):
-    """A wire inside a group inside an outer group, plus a loose wire.
-
-    Both groups sit on non-identity placements, so a group placement that
-    the preview wrongly transformed would show.
-    """
+    """A wire in a group in an outer group, plus a loose wire. Both groups
+    have non-identity placements, so moving one by mistake would show."""
     doc = App.newDocument(name)
     App.ActiveDocument = doc
     inner_wire = make_rectangle(10, 5, placement=turned_placement(), doc=doc)
@@ -631,23 +512,21 @@ class OneObjectIsASetOfOne(unittest.TestCase):
     def names(self, session):
         return [o.Name for o in session.objects]
 
-    def test_a_single_wire_and_a_list_of_it_open_the_same_objects(self):
-        doc, _, _, _, _, loose = build_grouped("single-wire")
-        s = begin_preview(loose)
-        single = self.names(s)
-        s.cancel()
-        listed = self.names(begin_preview([loose]))
-        self.assertEqual(single, listed)
-        self.assertEqual(single, [loose.Name])
-
-    def test_a_single_group_and_a_list_of_it_open_the_same_objects(self):
-        doc, outer, inner, outer_wire, inner_wire, _ = build_grouped("single-group")
-        s = begin_preview(outer)
-        single = self.names(s)
-        s.cancel()
-        listed = self.names(begin_preview([outer]))
-        self.assertEqual(single, listed)
-        self.assertEqual(set(single), {outer.Name, outer_wire.Name, inner.Name, inner_wire.Name})
+    def test_a_single_object_and_a_list_of_it_open_the_same_objects(self):
+        doc, outer, inner, outer_wire, inner_wire, loose = build_grouped("single")
+        expected = {
+            "wire": (loose, {loose.Name}),
+            "group": (outer, {outer.Name, outer_wire.Name, inner.Name, inner_wire.Name}),
+        }
+        for label, (obj, names) in expected.items():
+            with self.subTest(label):
+                s = begin_preview(obj)
+                single = self.names(s)
+                s.cancel()
+                listed = begin_preview([obj])
+                self.assertEqual(single, self.names(listed))
+                self.assertEqual(set(single), names)
+                listed.cancel()
 
     def assert_same_commit(self, pick):
         """Commit the same drag over `pick(objects)` given alone and in a
@@ -659,11 +538,10 @@ class OneObjectIsASetOfOne(unittest.TestCase):
             ended.append((document_state(doc), doc.UndoNames))
         self.assertEqual(ended[0], ended[1])
 
-    def test_a_single_wire_commits_like_a_list_of_it(self):
-        self.assert_same_commit(lambda objs: objs[4])  # loose
-
-    def test_a_single_group_commits_like_a_list_of_it(self):
-        self.assert_same_commit(lambda objs: objs[0])  # outer
+    def test_a_single_object_commits_like_a_list_of_it(self):
+        for label, index in (("wire", 4), ("group", 0)):  # loose, outer
+            with self.subTest(label):
+                self.assert_same_commit(lambda objs: objs[index])
 
     def test_a_single_group_cancels_exactly(self):
         doc, outer, *_ = build_grouped("single-group-cancel")
@@ -673,8 +551,7 @@ class OneObjectIsASetOfOne(unittest.TestCase):
 
 
 class AGroupCarriesItsContents(unittest.TestCase):
-    """A group has no geometry: its contents move, its own placement does not.
-    That is what the move and rotate commands do with a group."""
+    """A group's contents move, its own placement does not (as move / rotate)."""
 
     def setUp(self):
         (self.doc, self.outer, self.inner, self.outer_wire, self.inner_wire,
@@ -699,37 +576,31 @@ class AGroupCarriesItsContents(unittest.TestCase):
         want = App.Placement(App.Vector(40, 0, 0), App.Rotation()) * self.originals[self.inner_wire.Name]
         self.assertEqual(exact(self.inner_wire.Placement), exact(want))
 
-    def test_a_committed_group_move_equals_the_move_command(self):
-        drive_doc, outer = self.doc, self.outer
-        s = begin_preview(outer)
-        s.move(App.Vector(17, -4, 3))
-        s.commit()
-
-        doc, outer2, *_ = build_grouped("group-move-cmd")
-        move(outer2, App.Vector(17, -4, 3))
-        doc.recompute()
-        self.assertEqual(document_state(drive_doc), document_state(doc))
-
-    def test_a_committed_group_rotation_equals_the_rotate_command(self):
+    def test_a_committed_group_equals_the_move_and_rotate_commands(self):
         centre, axis = App.Vector(2, -1, 0), App.Vector(0, 0, 1)
-        s = begin_preview(self.outer)
-        s.rotate(25, centre, axis)
-        s.commit()
-
-        doc, outer2, *_ = build_grouped("group-rotate-cmd")
-        rotate(outer2, 25, centre, axis)
-        doc.recompute()
-        self.assertEqual(document_state(self.doc), document_state(doc))
+        commands = {
+            "move": (lambda s: s.move(App.Vector(17, -4, 3)),
+                     lambda g: move(g, App.Vector(17, -4, 3))),
+            "rotate": (lambda s: s.rotate(25, centre, axis),
+                       lambda g: rotate(g, 25, centre, axis)),
+        }
+        for name, (preview, command) in commands.items():
+            with self.subTest(name):
+                doc, outer, *_ = build_grouped(f"group-{name}")
+                preview(begin_preview(outer)).commit()
+                cmd_doc, cmd_outer, *_ = build_grouped(f"group-{name}-cmd")
+                command(cmd_outer)
+                cmd_doc.recompute()
+                self.assertEqual(document_state(doc), document_state(cmd_doc))
 
 
 ARRAY_TURN = App.Placement(App.Vector(-20, 30, 0), App.Rotation(App.Vector(0, 0, 1), -15))
 
 
 def derived(array):
-    """What an array derives: Count, PlacementList and its shape's points,
-    as raw numbers, plus the number of copies the shape actually holds and a
-    full description of each copy (a closed and an open outline share their
-    points; a compound's children and a box's height are not points)."""
+    """What an array derives: Count, PlacementList, the shape's points, and
+    each copy described in full (points alone miss closed / open, children
+    and height)."""
     shape = array.Shape
     return {
         "Count": array.Count,
@@ -741,8 +612,7 @@ def derived(array):
 
 
 def describe(shape):
-    """A shape as plain data, all the way down: kind, closed or not, any
-    extra dimension, area, length, points, and the same for each child."""
+    """A shape as plain data, recursively."""
     return {
         "kind": shape.ShapeType,
         "closed": getattr(shape, "Closed", None),
@@ -755,8 +625,8 @@ def describe(shape):
 
 
 def fresh(kind, base_placement, array_placement, base_edit=None, **params):
-    """A freshly built array on the given placements: the expected values.
-    `base_edit(base)`, when given, changes the base before the array exists."""
+    """A freshly built array on these placements: the expected values.
+    `base_edit(base)` changes the base before the array exists."""
     doc = App.newDocument("fresh")
     App.ActiveDocument = doc
     base = make_rectangle(10, 5, placement=base_placement, doc=doc)
@@ -770,8 +640,7 @@ def fresh(kind, base_placement, array_placement, base_edit=None, **params):
 
 
 def build_array_scene(name, kind=make_ortho_array, **params):
-    """A base on a turned placement and an array of it, itself placed off
-    the origin and turned, so both frames matter."""
+    """A turned base and an array of it, itself off the origin and turned."""
     doc = App.newDocument(name)
     App.ActiveDocument = doc
     base = make_rectangle(10, 5, placement=turned_placement(), doc=doc)
@@ -787,8 +656,8 @@ T = App.Placement(App.Vector(40, -10, 0), App.Rotation(App.Vector(0, 0, 1), 30),
 
 
 class DownstreamArraysAreRightWhenTheSessionEnds(unittest.TestCase):
-    """An array whose base was previewed, an array itself previewed, or
-    both: Count, PlacementList and shape describe the final placements."""
+    """Base, array or both previewed: the derived state matches a fresh
+    array on the final placements."""
 
     def assert_consistent(self, array):
         """Count, PlacementList and the shape's copies describe one thing."""
@@ -816,27 +685,14 @@ class DownstreamArraysAreRightWhenTheSessionEnds(unittest.TestCase):
             self.assertEqual(derived(array), fresh(kind, turned_placement(), ARRAY_TURN, **params))
         self.assert_consistent(array)
 
-    def test_base_previewed_then_committed(self):
-        self.run_case("base", "commit")
-
-    def test_base_previewed_then_cancelled(self):
-        self.run_case("base", "cancel")
-
-    def test_array_previewed_then_committed(self):
-        self.run_case("array", "commit")
-
-    def test_array_previewed_then_cancelled(self):
-        self.run_case("array", "cancel")
-
-    def test_array_and_its_base_previewed_together_then_committed(self):
-        self.run_case("both", "commit")
-
-    def test_array_and_its_base_previewed_together_then_cancelled(self):
-        self.run_case("both", "cancel")
-
-    def test_a_polar_array_and_its_base_previewed_together_then_committed(self):
-        self.run_case("both", "commit", make_polar_array,
-                      dict(number=4, angle=180, center=App.Vector(30, 0, 0)))
+    def test_whatever_was_previewed_and_however_the_session_ended(self):
+        for which in ("base", "array", "both"):
+            for end in ("commit", "cancel"):
+                with self.subTest(f"{which} previewed, then {end}"):
+                    self.run_case(which, end)
+        with self.subTest("polar array and its base, then commit"):
+            self.run_case("both", "commit", make_polar_array,
+                          dict(number=4, angle=180, center=App.Vector(30, 0, 0)))
 
     def test_undo_after_both_were_committed_matches_a_fresh_array(self):
         doc, base, array = build_array_scene("both-undo", **ORTHO)
@@ -848,8 +704,7 @@ class DownstreamArraysAreRightWhenTheSessionEnds(unittest.TestCase):
         self.assertEqual(derived(array), fresh(make_ortho_array, turned_placement(), ARRAY_TURN, **ORTHO))
 
     def test_moving_an_array_and_its_base_in_one_recompute_rederives_it(self):
-        # the same situation without a preview: both placements written,
-        # then one recompute
+        # the same, without a preview
         doc, base, array = build_array_scene("both-direct", **ORTHO)
         base.Placement = T * turned_placement()
         array.Placement = T * ARRAY_TURN
@@ -869,11 +724,8 @@ def open_up(base):
 
 
 class CopiesFollowTheBasesGeometry(unittest.TestCase):
-    """The copies are the base's CURRENT shape at the derived placements.
-
-    A change to the base's geometry leaves the derived placements as they
-    were, so placements alone cannot say the copies are still right.
-    """
+    """The copies are the base's current shape; placements alone cannot
+    show a stale copy."""
 
     def test_base_geometry_and_array_placement_changed_in_one_recompute(self):
         for edit in (reshape, open_up):
@@ -886,8 +738,7 @@ class CopiesFollowTheBasesGeometry(unittest.TestCase):
                                    base_edit=edit, **ORTHO), edit.__name__)
 
     def test_a_previewed_array_over_a_base_edited_before_the_session(self):
-        # the base was reshaped and not yet recomputed when the preview of
-        # the array opened: the preview's recompute runs both
+        # the base is reshaped, not yet recomputed, when the preview opens
         for end in ("commit", "cancel"):
             doc, base, array = build_array_scene(f"geom-preview-{end}", **ORTHO)
             reshape(base)
@@ -909,10 +760,8 @@ class CopiesFollowTheBasesGeometry(unittest.TestCase):
                                        base_edit=reshape, **ORTHO))
 
     def test_a_compound_base_whose_child_closed_with_the_array_moving(self):
-        # a base whose shape is set directly: a compound holding an open
-        # outline that becomes closed (area 0 -> 50), together with the
-        # array's own placement, in one recompute. The outer shape is a
-        # compound both times, with the same points: only its child changed.
+        # a compound whose open child closes (area 0 -> 50), same points,
+        # in the same recompute as the array's own placement change
         outline = [App.Vector(0, 0, 0), App.Vector(10, 0, 0),
                    App.Vector(10, 5, 0), App.Vector(0, 5, 0)]
 
@@ -953,19 +802,14 @@ class AnArrayWithNoElementsSaysSo(unittest.TestCase):
         self.assertEqual(array.Shape.Children, [])
         self.assertEqual(array.Shape.Points, [])
 
-    def test_a_populated_array_set_to_zero_elements_reports_none(self):
-        doc, base, array = build_array_scene("zero", **ORTHO)
-        self.assertEqual(array.Count, 6)
-        array.NumberX = 0
-        doc.recompute()
-        self.assert_empty(array)
-
-    def test_each_direction_can_empty_the_array(self):
+    def test_any_direction_set_to_zero_empties_a_populated_array(self):
         for prop in ("NumberX", "NumberY", "NumberZ"):
-            doc, base, array = build_array_scene(f"zero-{prop}", **ORTHO)
-            setattr(array, prop, 0)
-            doc.recompute()
-            self.assert_empty(array)
+            with self.subTest(prop):
+                doc, base, array = build_array_scene(f"zero-{prop}", **ORTHO)
+                self.assertEqual(array.Count, 6)
+                setattr(array, prop, 0)
+                doc.recompute()
+                self.assert_empty(array)
 
     def test_an_array_built_with_zero_elements_reports_none(self):
         doc, base, array = build_array_scene("zero-built", n_x=0, n_y=2)
@@ -1002,13 +846,8 @@ class AnArrayWithNoElementsSaysSo(unittest.TestCase):
 
 
 class RealApiDocument(App.Document):
-    """A document whose transaction methods have FreeCAD's own signatures.
-
-    FreeCAD's Python API is `openTransaction(name)`, `commitTransaction()`
-    and `abortTransaction()`, positional only, with nothing else. The
-    stand-in's ownership safeguard (`claimTransaction` / `releaseTransaction`)
-    does not exist there, so it is hidden here. Every call is recorded.
-    """
+    """A document with FreeCAD's exact transaction signatures and no
+    claim / release safeguard. Every call is recorded."""
 
     _NOT_IN_FREECAD = ("claimTransaction", "releaseTransaction")
 
@@ -1073,8 +912,7 @@ class WorksOnTheRealTransactionApi(unittest.TestCase):
         self.assertEqual(document_state(self.doc), before)
 
     def test_transactions_here_keep_proxies_by_reference(self):
-        # the model the tests below run under: a transaction does not roll
-        # back a proxy's own attributes
+        # a transaction does not roll back a proxy's own attributes
         self.doc.openTransaction("edit")
         self.panel.Placement = App.Placement(App.Vector(1, 0, 0), App.Rotation())
         self.assertEqual(self.panel.Proxy.props_changed, ["Placement"])
@@ -1082,9 +920,8 @@ class WorksOnTheRealTransactionApi(unittest.TestCase):
         self.assertEqual(self.panel.Proxy.props_changed, ["Placement"])
 
     def test_cancel_restores_a_change_record_the_preview_consumed(self):
-        # pending edit on the array; previewing its base makes the preview's
-        # recompute run the array and clear its record. Cancel must put the
-        # record back itself: the transaction will not.
+        # the preview's recompute clears the array's pending record; cancel
+        # must restore it, since the transaction will not
         self.array.Placement = App.Placement(App.Vector(1, 0, 0), App.Rotation())
         before = document_state(self.doc)
         self.assertEqual(before[self.array.Name]["props_changed"], ["Placement"])
@@ -1093,17 +930,6 @@ class WorksOnTheRealTransactionApi(unittest.TestCase):
         self.assertIsNone(getattr(self.array.Proxy, "props_changed", None))
         s.cancel()
         self.assertEqual(document_state(self.doc), before)
-
-    def test_cancel_leaves_no_record_behind_for_a_previewed_array(self):
-        before = document_state(self.doc)
-        s = begin_preview([self.array])
-        s.move(App.Vector(100, 0, 0))
-        s.cancel()
-        self.assertEqual(document_state(self.doc), before)
-        moved = App.Placement(App.Vector(5, 0, 0), App.Rotation())
-        self.panel.Placement = moved
-        self.doc.recompute()
-        self.assertTrue(self.array.PlacementList[0].Base.isEqual(App.Vector(5, 0, 0), 1e-9))
 
     def test_a_session_is_still_refused_over_a_pending_transaction(self):
         self.doc.openTransaction("user edit")

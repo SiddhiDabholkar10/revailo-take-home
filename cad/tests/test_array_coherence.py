@@ -1,18 +1,12 @@
-"""What an array's numbers mean at their edges, and which frame a ring
-is drawn in.
+"""Polar and circular counts at their edges, and the circular ring frame.
 
-A polar or circular count is how many elements the array holds, the base
-included. So a count of one is the base alone, and a count of zero or less
-is an array with no elements at all: Count 0, no placements, no copies. A
-computed zero is an answer, exactly as it already is for an ortho array.
+A count includes the base: 1 is the base alone, zero or less is no elements
+(Count 0, no placements, no copies), as for an ortho array. Rings go around
+the global Axis through base position + Center; turning the base turns each
+copy, not the rings.
 
-In every scene the base and the array are off the origin and turned, so
-nothing passes only because a placement is the identity. Polar scenes also
-put the centre off the origin; circular scenes keep the default centre.
-
-A circular array's rings go around its Axis, in global coordinates, about
-a centre stated as an offset from the base's position. How the base itself
-is turned decides how each copy is turned, never where the rings lie.
+The base and the array are always off the origin and turned; polar scenes
+also move the centre off the origin.
 """
 
 import math
@@ -80,91 +74,72 @@ class Checks(unittest.TestCase):
 class ACountOfOneIsTheBaseAlone(Checks):
     """One element is the base; a partial sweep has nothing to divide."""
 
-    def test_a_polar_array_of_one_is_its_base_whatever_the_sweep(self):
+    def test_a_count_of_one_is_the_base_built_or_changed_to(self):
         for angle in SWEEPS:
-            with self.subTest(angle=angle):
+            with self.subTest(f"polar built with 1, {angle} deg"):
                 doc, base, array = polar_scene(f"polar-one-{angle}", 1, angle)
                 self.assert_base_alone(array, base)
-
-    def test_changing_a_polar_count_to_one_leaves_the_base_alone(self):
-        for angle in SWEEPS:
-            with self.subTest(angle=angle):
+            with self.subTest(f"polar changed from 4 to 1, {angle} deg"):
                 doc, base, array = polar_scene(f"polar-to-one-{angle}", 4, angle)
                 self.assertEqual(array.Count, 4)
                 array.NumberPolar = 1
                 doc.recompute()
                 self.assert_base_alone(array, base)
-
-    def test_a_circular_array_of_one_ring_is_its_base(self):
-        # the base counts as the first circle
-        doc, base, array = circular_scene("circular-one", 1)
-        self.assert_base_alone(array, base)
+        with self.subTest("circular built with 1"):
+            # the base counts as the first circle
+            doc, base, array = circular_scene("circular-one", 1)
+            self.assert_base_alone(array, base)
 
 
 class ACountOfZeroOrLessHasNoElements(Checks):
     """Zero is an answer: the array says it holds nothing, never the base."""
 
-    def test_a_polar_array_built_with_zero_or_less_has_no_elements(self):
+    def test_a_count_of_zero_or_less_is_empty_built_or_changed_to(self):
         for number in (0, -1):
             for angle in (90, 360):
-                with self.subTest(number=number, angle=angle):
+                with self.subTest(f"polar built with {number}, {angle} deg"):
                     doc, base, array = polar_scene(f"polar-{number}-{angle}", number, angle)
                     self.assert_empty(array)
-
-    def test_changing_a_polar_count_to_zero_or_less_empties_the_array(self):
-        for number in (0, -1):
-            for angle in (90, 360):
-                with self.subTest(number=number, angle=angle):
+                with self.subTest(f"polar changed from 4 to {number}, {angle} deg"):
                     doc, base, array = polar_scene(f"polar-to-{number}-{angle}", 4, angle)
                     self.assertEqual(array.Count, 4)
                     array.NumberPolar = number
                     doc.recompute()
                     self.assert_empty(array)
-
-    def test_a_circular_array_built_with_zero_or_less_has_no_elements(self):
-        for number in (0, -1):
-            with self.subTest(number=number):
+            with self.subTest(f"circular built with {number}"):
                 doc, base, array = circular_scene(f"circular-{number}", number)
                 self.assert_empty(array)
-
-    def test_changing_a_circular_count_to_zero_or_less_empties_the_array(self):
-        for number in (0, -1):
-            with self.subTest(number=number):
+            with self.subTest(f"circular changed from 3 to {number}"):
                 doc, base, array = circular_scene(f"circular-to-{number}", 3)
                 self.assertGreater(array.Count, 1)
                 array.NumberCircles = number
                 doc.recompute()
                 self.assert_empty(array)
 
-    def test_setting_a_polar_count_back_repopulates_it(self):
-        doc, base, array = polar_scene("polar-back", 0, 90)
-        self.assert_empty(array)
-        array.NumberPolar = 4
-        doc.recompute()
-        self.assertEqual(derived(array), fresh(
-            make_polar_array, turned_placement(), ARRAY_TURN,
-            number=4, angle=90, center=CENTRE))
-
-    def test_setting_a_circular_count_back_repopulates_it(self):
-        doc, base, array = circular_scene("circular-back", 0)
-        self.assert_empty(array)
-        array.NumberCircles = 3
-        doc.recompute()
-        self.assertEqual(derived(array), fresh(
-            make_circular_array, turned_placement(), ARRAY_TURN,
-            r_distance=50, tan_distance=25, number=3))
+    def test_setting_a_count_back_repopulates_the_array(self):
+        with self.subTest("polar"):
+            doc, base, array = polar_scene("polar-back", 0, 90)
+            self.assert_empty(array)
+            array.NumberPolar = 4
+            doc.recompute()
+            self.assertEqual(derived(array), fresh(
+                make_polar_array, turned_placement(), ARRAY_TURN,
+                number=4, angle=90, center=CENTRE))
+        with self.subTest("circular"):
+            doc, base, array = circular_scene("circular-back", 0)
+            self.assert_empty(array)
+            array.NumberCircles = 3
+            doc.recompute()
+            self.assertEqual(derived(array), fresh(
+                make_circular_array, turned_placement(), ARRAY_TURN,
+                r_distance=50, tan_distance=25, number=3))
 
 
 def older_file_with_polar_count_zero(name):
-    """A document reopened from a file an older build wrote: a polar array
-    with NumberPolar 0, which that build derived as the base alone (Count 1,
-    [base], one copy).
-
-    The stand-in has no file format, so this edits the saved buffer: the
-    array is built with NumberPolar 1 (which the older build derived the same
-    way), saved, its NumberPolar is set to 0 in the buffer, and the buffer
-    is reopened. An unrelated rectangle sits beside it.
-    """
+    """A reopened file from an older build: a polar array with NumberPolar
+    0, saved as the base alone (Count 1). The stand-in has no file format,
+    so an array of 1 is saved, NumberPolar set to 0 in the buffer, and
+    reopened. An unrelated rectangle sits beside it."""
     doc, base, array = polar_scene(name, 1, 360)
     other = make_rectangle(4, 4, doc=doc)
     doc.recompute()
@@ -192,16 +167,17 @@ class AnOlderFileWithAPolarCountOfZero(Checks):
         self.assert_base_alone(array, base, "a recompute that does not run the array")
 
     def test_the_first_recompute_that_runs_the_array_empties_it(self):
-        doc, base, array, other = older_file_with_polar_count_zero("older-array")
-        array.touch()
-        doc.recompute()
-        self.assert_empty(array)
-
-    def test_moving_the_base_after_reopening_empties_the_array(self):
-        doc, base, array, other = older_file_with_polar_count_zero("older-base")
-        base.Placement = App.Placement(App.Vector(1, 2, 0), App.Rotation())
-        doc.recompute()
-        self.assert_empty(array)
+        triggers = {
+            "the array touched": lambda base, array: array.touch(),
+            "its base moved": lambda base, array: setattr(
+                base, "Placement", App.Placement(App.Vector(1, 2, 0), App.Rotation())),
+        }
+        for label, trigger in triggers.items():
+            with self.subTest(label):
+                doc, base, array, other = older_file_with_polar_count_zero(f"older-{label}")
+                trigger(base, array)
+                doc.recompute()
+                self.assert_empty(array)
 
 
 BASE_AT = App.Vector(100, 20, 5)
@@ -216,9 +192,8 @@ TOL = 1e-9
 
 
 def ring_scene(name, turn, axis, center=RING_CENTRE):
-    """A base at BASE_AT turned by `turn`, and a circular array of it (two
-    rings around it, 12 and 25 copies) about `axis`, the array itself
-    placed off the origin and turned."""
+    """A base at BASE_AT turned by `turn`, and a circular array of it about
+    `axis` (rings of 12 and 25), itself off the origin and turned."""
     doc = App.newDocument(name)
     App.ActiveDocument = doc
     base = make_rectangle(10, 5, placement=App.Placement(BASE_AT, turn), doc=doc)
@@ -231,15 +206,10 @@ def ring_scene(name, turn, axis, center=RING_CENTRE):
 
 def where_the_rings_put_them(base_placement, r_distance, tan_distance, axis,
                              center, circle_number):
-    """Every element's placement, worked out independently of the array.
-
-    The base is the first element. Ring `k` holds as many copies as fit at
-    `tan_distance` apart around a circle of radius `k * r_distance`. Copy
-    `j` of a ring is the base moved `k * r_distance` along the lead
-    direction (perpendicular to the axis), then turned `j` steps of
-    360 / n degrees about `axis` through base position + `center`, in
-    global coordinates.
-    """
+    """Every element's placement, worked out independently: the base, then
+    for ring `k` each copy `j` is the base moved `k * r_distance` across the
+    axis, turned `j * 360 / n` degrees about the global `axis` through base
+    position + `center`."""
     lead = App.Vector(1, 0, 0) if axis.x == 0 and axis.z == 0 else App.Vector(0, 1, 0)
     direction = axis.cross(lead).normalize()
     pivot = base_placement.Base + center
@@ -266,57 +236,33 @@ class ARingIsDrawnAroundTheAxisHoweverTheBaseIsTurned(unittest.TestCase):
             self.assertTrue(g.Rotation.isSame(w.Rotation, TOL),
                             f"{msg}: element {i} turned {g.Rotation}, want {w.Rotation}")
 
-    def test_a_turned_base_puts_its_copies_where_an_unturned_one_would(self):
+    def test_a_turned_base_turns_its_copies_and_leaves_the_rings_where_they_were(self):
         for label, turn, axis in TURNED_CASES:
             with self.subTest(label):
-                _, _, turned = ring_scene("turned", turn, axis)
+                _, base, turned = ring_scene("turned", turn, axis)
                 _, _, twin = ring_scene("twin", App.Rotation(), axis)
                 self.assertEqual(turned.Count, twin.Count, label)
+                unit = App.Vector(axis).normalize()
                 for i, (p, q) in enumerate(zip(turned.PlacementList, twin.PlacementList)):
                     self.assertTrue(p.Base.isEqual(q.Base, TOL),
                                     f"{label}: element {i} at {p.Base}, twin at {q.Base}")
-
-    def test_each_copy_carries_its_ring_turn_on_top_of_the_base_turn(self):
-        for label, turn, axis in TURNED_CASES:
-            with self.subTest(label):
-                _, _, turned = ring_scene("turned", turn, axis)
-                _, _, twin = ring_scene("twin", App.Rotation(), axis)
-                self.assertEqual(turned.Count, twin.Count, label)
-                for i, (p, q) in enumerate(zip(turned.PlacementList, twin.PlacementList)):
                     want = q.Rotation.multiply(turn)
                     self.assertTrue(p.Rotation.isSame(want, TOL),
                                     f"{label}: element {i} turned {p.Rotation}, want {want}")
-
-    def test_every_copy_lies_in_the_plane_through_the_base_across_the_axis(self):
-        for label, turn, axis in TURNED_CASES:
-            with self.subTest(label):
-                _, base, array = ring_scene("plane", turn, axis)
-                unit = App.Vector(axis).normalize()
-                for i, p in enumerate(array.PlacementList):
                     off_plane = (p.Base - base.Placement.Base).dot(unit)
                     self.assertAlmostEqual(off_plane, 0.0, delta=TOL,
                                            msg=f"{label}: element {i} is {off_plane} off the plane")
 
-    def test_an_unturned_base_gets_the_rings_the_centre_describes(self):
-        # passes before the frame fix: pins what Center means (an offset from
-        # the base's position, global axes), so the fix cannot change it
-        for axis_name, axis in AXES.items():
-            with self.subTest(axis=axis_name):
-                _, base, array = ring_scene("unturned", App.Rotation(), axis)
-                self.assert_same_placements(
-                    array.PlacementList,
-                    where_the_rings_put_them(base.Placement, 50, 25, axis, RING_CENTRE, 3),
-                    f"unturned, axis {axis_name}")
-
-    def test_a_turned_base_gets_the_rings_the_centre_describes(self):
-        for label, turn, axis in TURNED_CASES:
+    def test_every_copy_is_where_the_centre_and_axis_put_it(self):
+        # unturned cases passed before the frame fix: they pin what Center means
+        cases = [(f"unturned, axis {a}", App.Rotation(), AXES[a]) for a in AXES] + TURNED_CASES
+        for label, turn, axis in cases:
             with self.subTest(label):
-                _, base, array = ring_scene("turned", turn, axis)
+                _, base, array = ring_scene("rings", turn, axis)
                 self.assert_same_placements(
                     array.PlacementList,
                     where_the_rings_put_them(base.Placement, 50, 25, axis, RING_CENTRE, 3),
                     label)
-
 
 if __name__ == "__main__":
     unittest.main()
