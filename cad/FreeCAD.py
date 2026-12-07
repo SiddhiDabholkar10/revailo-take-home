@@ -711,6 +711,23 @@ class Document:
     are touched, plus everything downstream of them. Transactions snapshot the
     whole document, which is coarse but has exactly the semantics the Draft
     code expects from ``openTransaction`` / ``abortTransaction`` / ``undo``.
+
+    A snapshot keeps each scripted object's Proxy BY REFERENCE, as FreeCAD's
+    transactions do: abort, undo and redo do not roll back what a proxy
+    holds in its own attributes (such as its record of changed properties).
+
+    One transaction is open at a time. Opening another while one is pending
+    is refused: replacing it would lose its snapshot, so it could no longer
+    be aborted. (FreeCAD auto-commits the pending one instead, which would
+    commit work its owner has not accepted.)
+
+    ``claimTransaction(owner)`` / ``releaseTransaction(owner)`` are NOT
+    FreeCAD API: they are a stand-in safeguard for a preview that holds the
+    document's transaction while the user decides. While a pending
+    transaction is claimed, commit, abort, undo and redo are refused, so
+    nobody else can close it or rewind the document under it. The
+    transaction methods themselves keep FreeCAD's signatures, and code that
+    uses the claim must work without it, as it would on a real document.
     """
 
     def __init__(self, name="Unnamed"):
@@ -721,6 +738,7 @@ class Document:
         self._undo_stack = []
         self._redo_stack = []
         self._open = None
+        self._open_owner = None
         self.RecomputesFrozen = False
         self.recompute_count = 0
 
@@ -837,22 +855,57 @@ class Document:
             keep.append(obj)
         self.Objects = keep
 
+    @property
+    def HasPendingTransaction(self):
+        """True while a transaction is open: opened, not yet committed or
+        aborted. Same name and meaning as on ``App::Document``."""
+        return self._open is not None
+
     def openTransaction(self, label=""):
+        if self._open is not None:
+            raise RuntimeError(
+                f"Cannot open transaction {label!r}: {self._open[0]!r} is still pending."
+            )
         self._open = (label, self._snapshot())
+        self._open_owner = None
+
+    # Stand-in safeguard, NOT FreeCAD API: see the class docstring.
+    def claimTransaction(self, owner):
+        """Reserve the pending transaction for `owner` until it releases it."""
+        if self._open is None:
+            raise RuntimeError("There is no pending transaction to claim.")
+        if self._open_owner is not None and self._open_owner is not owner:
+            raise RuntimeError(f"Transaction {self._open[0]!r} is already claimed.")
+        self._open_owner = owner
+
+    def releaseTransaction(self, owner):
+        """Give up a claim, so the transaction can be committed or aborted."""
+        if self._open_owner is not owner:
+            raise RuntimeError("Only the owner of a claimed transaction can release it.")
+        self._open_owner = None
+
+    def _check_unclaimed(self, action):
+        if self._open is not None and self._open_owner is not None:
+            raise RuntimeError(
+                f"Cannot {action} while transaction {self._open[0]!r} is claimed."
+            )
 
     def commitTransaction(self):
+        self._check_unclaimed("commit")
         if self._open is not None:
             self._undo_stack.append(self._open)
             self._redo_stack.clear()
             self._open = None
 
     def abortTransaction(self):
+        self._check_unclaimed("abort")
         if self._open is not None:
             _, snap = self._open
             self._restore(snap)
             self._open = None
 
     def undo(self):
+        self._check_unclaimed("undo")
         if not self._undo_stack:
             return False
         label, snap = self._undo_stack.pop()
@@ -861,6 +914,7 @@ class Document:
         return True
 
     def redo(self):
+        self._check_unclaimed("redo")
         if not self._redo_stack:
             return False
         label, snap = self._redo_stack.pop()
