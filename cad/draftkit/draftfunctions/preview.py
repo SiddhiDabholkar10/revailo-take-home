@@ -14,9 +14,25 @@ A `PreviewSession` holds a transformation over a set of objects. While the
 session is open the document shows the transformed state; `commit` makes it
 permanent as a single undoable step and `cancel` puts everything back.
 
-STATUS: partially implemented. The session shows and commits a single
-transformation over a plain list of objects. See TASK_SPECIFICATION.md for
-the behaviour that is still owed.
+What the session does:
+
+* It holds ONE transformation. `set_transform`, `move` and `rotate` each
+  replace the last one, and every object shows the transformation applied
+  to where it stood when the session opened, so dragging back and forth
+  never accumulates. A zero move or a 0 degree rotation is an ordinary
+  transformation: it shows the originals.
+* One object is a set of one. A single object and a list holding it go
+  through the same group expansion and filtering, as `move` and `rotate`
+  do; a group's contents are transformed, the group's own placement is not.
+* `commit` keeps exactly what was shown, as one undo step whose undo
+  returns the document to its state before the session opened. `cancel`
+  restores placements and derived state exactly, downstream objects
+  included, and leaves nothing on the undo stack.
+* Selected arrays and arrays downstream of the selection (an array that
+  moved itself, or one whose base moved) are recomputed while the preview
+  shows, so they are right after a commit as well as after a cancel.
+
+How it does that, and what it refuses, is on `PreviewSession`.
 """
 
 import FreeCAD as App
