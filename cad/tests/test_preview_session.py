@@ -14,8 +14,10 @@ from tests import _path  # noqa: F401
 
 import FreeCAD as App
 
+from draftfunctions.move import move
 from draftfunctions.preview import begin_preview
 from draftfunctions.rotate import rotate
+from draftmake.make_array import make_ortho_array
 from draftmake.make_wire import make_rectangle
 
 
@@ -23,6 +25,34 @@ def exact(placement):
     """A placement as raw numbers, so equality means bit-for-bit equal."""
     b = placement.Base
     return (b.x, b.y, b.z) + tuple(placement.Rotation.Q)
+
+
+def without_records(state):
+    """`document_state` minus the proxies' change records."""
+    return {name: {k: v for k, v in entry.items() if k != "props_changed"}
+            for name, entry in state.items()}
+
+
+def document_state(doc):
+    """Everything a later recompute or a reader could see, per object.
+
+    Placement, the touched flag, the derived Count / PlacementList, the
+    shape's points in global coordinates, and the proxy's record of what
+    changed since its last execute (what a later recompute acts on).
+    """
+    state = {}
+    for obj in doc.Objects:
+        entry = {"placement": exact(obj.Placement), "touched": obj.isTouched}
+        if hasattr(obj, "Count"):
+            entry["Count"] = obj.Count
+            entry["PlacementList"] = [exact(p) for p in obj.PlacementList]
+        shape = obj.Shape if "Shape" in obj.PropertiesList else None
+        entry["shape"] = None if shape is None else [(p.x, p.y, p.z) for p in shape.Points]
+        proxy = obj.Proxy
+        changed = getattr(proxy, "props_changed", None) if proxy is not None else None
+        entry["props_changed"] = None if changed is None else list(changed)
+        state[obj.Name] = entry
+    return state
 
 
 def turned_placement():
@@ -172,6 +202,507 @@ class ShowsTransformTimesOriginal(unittest.TestCase):
         s = begin_preview([b])
         s.rotate(180, App.Vector(5, 0, 0), App.Vector(0, 0, 1))
         self.assertTrue(b.Placement.Base.isEqual(App.Vector(5, -7, 0), 1e-9))
+
+
+def build_scene(name):
+    """A panel on a turned placement, a 3-element array of it, and a second
+    panel. The array is downstream of the panel, so moving the panel changes
+    the array's derived state."""
+    doc = App.newDocument(name)
+    App.ActiveDocument = doc
+    panel = make_rectangle(10, 5, placement=turned_placement(), doc=doc)
+    array = make_ortho_array(panel, n_x=3, n_y=1)
+    other = make_rectangle(4, 4, placement=App.Placement(App.Vector(0, 50, 0), App.Rotation()),
+                           doc=doc)
+    doc.recompute()
+    return doc, panel, array, other
+
+
+class CommitIsWhatWasShown(unittest.TestCase):
+    """Commit writes exactly the shown state, as one undoable step."""
+
+    def setUp(self):
+        self.doc, self.panel, self.array, self.other = build_scene("commit")
+
+    def test_the_committed_document_is_exactly_the_shown_one(self):
+        s = begin_preview([self.panel, self.other])
+        s.move(App.Vector(30, 0, 0))
+        s.rotate(37, App.Vector(2, 3, 0), App.Vector(0, 0, 1))
+        shown = document_state(self.doc)
+        s.commit()
+        self.assertEqual(document_state(self.doc), shown)
+
+    def test_commit_adds_exactly_one_undo_step_named_by_the_session(self):
+        before = self.doc.UndoNames
+        s = begin_preview([self.panel, self.other], label="Move panels")
+        s.move(App.Vector(1, 0, 0))
+        s.move(App.Vector(2, 0, 0))
+        s.rotate(15, App.Vector(0, 0, 0), App.Vector(0, 0, 1))
+        s.commit()
+        self.assertEqual(self.doc.UndoNames, before + ["Move panels"])
+        self.assertFalse(self.doc.HasPendingTransaction)
+
+    def test_undo_returns_the_document_to_before_the_session(self):
+        before = document_state(self.doc)
+        s = begin_preview([self.panel, self.other])
+        s.move(App.Vector(30, 0, 0))
+        s.move(App.Vector(12, -3, 0))
+        s.commit()
+        self.assertTrue(self.doc.undo())
+        self.assertEqual(document_state(self.doc), before)
+
+    def test_undo_restores_an_edit_that_was_pending_before_the_session(self):
+        # the array's own placement was edited and not yet recomputed: it is
+        # touched, and its proxy records the change. The preview's recompute
+        # runs it. Undo restores properties and touched flags; it cannot
+        # restore the proxy's record, because a transaction keeps the proxy
+        # by reference (as FreeCAD's does) and the session is not running at
+        # undo time. A missing record is safe: the next recompute does a
+        # full rebuild instead of the placement-only shortcut. A record that
+        # claimed LESS than had changed would not be. So what is pinned is
+        # the outcome: undo, then recompute, equals the same document that
+        # never had a session, recomputed.
+        twin, _, twin_array, _ = build_scene("undo-pending-twin")
+        for doc, array in ((self.doc, self.array), (twin, twin_array)):
+            array.Placement = App.Placement(App.Vector(1, 0, 0), App.Rotation())
+        before = document_state(self.doc)
+        self.assertEqual(before[self.array.Name]["props_changed"], ["Placement"])
+
+        s = begin_preview([self.other])
+        s.move(App.Vector(0, 9, 0))
+        s.commit()
+        committed = document_state(self.doc)
+        self.doc.undo()
+        after = document_state(self.doc)
+
+        self.assertEqual(without_records(after), without_records(before))
+        for name, entry in after.items():
+            self.assertIn(entry["props_changed"], (None, before[name]["props_changed"]), name)
+        self.doc.redo()
+        self.assertEqual(document_state(self.doc), committed)
+        self.doc.undo()
+        self.doc.recompute()
+        twin.recompute()
+        self.assertEqual(document_state(self.doc), document_state(twin))
+
+    def test_redo_returns_the_document_to_the_committed_state(self):
+        s = begin_preview([self.panel, self.other])
+        s.rotate(-64, App.Vector(5, 5, 0), App.Vector(0, 0, 1))
+        s.commit()
+        committed = document_state(self.doc)
+        self.doc.undo()
+        self.assertTrue(self.doc.redo())
+        self.assertEqual(document_state(self.doc), committed)
+
+    def test_a_committed_move_equals_the_move_command(self):
+        s = begin_preview([self.panel, self.other])
+        s.move(App.Vector(99, 99, 0))
+        s.move(App.Vector(17, -4, 3))
+        s.commit()
+
+        doc, panel, _, other = build_scene("commit-move-cmd")
+        move([panel, other], App.Vector(17, -4, 3))
+        doc.recompute()
+
+        self.assertEqual(document_state(self.doc), document_state(doc))
+
+    def test_a_committed_rotation_equals_the_rotate_command(self):
+        centre, axis = App.Vector(-3, 8, 0), App.Vector(0, 0, 1)
+        s = begin_preview([self.panel, self.other])
+        s.rotate(140, centre, axis)
+        s.commit()
+
+        doc, panel, _, other = build_scene("commit-rotate-cmd")
+        rotate([panel, other], 140, centre, axis)
+        doc.recompute()
+
+        self.assertEqual(document_state(self.doc), document_state(doc))
+
+
+class CancelRestoresExactly(unittest.TestCase):
+    """Cancel puts back placements and derived state, and leaves no trace."""
+
+    def setUp(self):
+        self.doc, self.panel, self.array, self.other = build_scene("cancel")
+
+    def test_cancel_restores_placements_and_derived_state_exactly(self):
+        before = document_state(self.doc)
+        s = begin_preview([self.panel, self.other])
+        s.move(App.Vector(30, 0, 0))
+        s.rotate(90, App.Vector(0, 0, 0), App.Vector(0, 0, 1))
+        s.cancel()
+        self.assertEqual(document_state(self.doc), before)
+
+    def test_cancel_of_a_previewed_array_restores_it_exactly(self):
+        before = document_state(self.doc)
+        s = begin_preview([self.array])
+        s.move(App.Vector(100, 0, 0))
+        s.cancel()
+        self.assertEqual(document_state(self.doc), before)
+
+    def test_cancel_leaves_the_undo_and_redo_stacks_as_they_were(self):
+        self.doc.openTransaction("earlier edit")
+        self.other.Placement = App.Placement(App.Vector(0, 60, 0), App.Rotation())
+        self.doc.recompute()
+        self.doc.commitTransaction()
+        self.doc.openTransaction("undone edit")
+        self.other.Placement = App.Placement(App.Vector(0, 70, 0), App.Rotation())
+        self.doc.recompute()
+        self.doc.commitTransaction()
+        self.doc.undo()
+
+        s = begin_preview([self.panel])
+        s.move(App.Vector(5, 0, 0))
+        s.cancel()
+
+        self.assertEqual(self.doc.UndoNames, ["earlier edit"])
+        self.assertFalse(self.doc.HasPendingTransaction)
+        self.assertTrue(self.doc.redo(), "cancel must not throw away the redo step")
+        self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 70, 0), 1e-9))
+
+    def test_after_cancel_moving_the_base_still_rederives_the_array(self):
+        s = begin_preview([self.array])
+        s.move(App.Vector(100, 0, 0))
+        s.cancel()
+        moved = App.Placement(App.Vector(5, 0, 0), App.Rotation())
+        self.panel.Placement = moved
+        self.doc.recompute()
+
+        doc = App.newDocument("fresh-array")
+        App.ActiveDocument = doc
+        fresh = make_ortho_array(make_rectangle(10, 5, placement=moved, doc=doc), n_x=3, n_y=1)
+        self.assertEqual([exact(p) for p in self.array.PlacementList],
+                         [exact(p) for p in fresh.PlacementList])
+        self.assertEqual(self.array.Count, fresh.Count)
+
+    def test_cancel_keeps_an_edit_made_before_the_session_pending(self):
+        # an edit nobody has recomputed yet is part of the document's state;
+        # the preview's recomputes must not swallow it on cancel
+        self.other.Points = [App.Vector(0, 0, 0), App.Vector(8, 0, 0), App.Vector(8, 8, 0)]
+        before = document_state(self.doc)
+        self.assertTrue(before[self.other.Name]["touched"])
+
+        s = begin_preview([self.panel])
+        s.move(App.Vector(30, 0, 0))
+        s.cancel()
+
+        self.assertEqual(document_state(self.doc), before)
+        self.doc.recompute()
+        self.assertEqual(len(self.other.Shape.Points), 3)
+
+
+class ZeroTransformationIsATransformation(unittest.TestCase):
+    """A zero move and a 0 deg rotation commit as ordinary steps."""
+
+    def setUp(self):
+        self.doc, self.panel, self.array, self.other = build_scene("zero")
+
+    def test_a_zero_move_commits_as_one_step_that_changes_nothing(self):
+        before = document_state(self.doc)
+        names = self.doc.UndoNames
+        s = begin_preview([self.panel, self.other], label="Zero move")
+        s.move(App.Vector(10, 0, 0))
+        s.move(App.Vector(0, 0, 0))
+        s.commit()
+        self.assertEqual(document_state(self.doc), before)
+        self.assertEqual(self.doc.UndoNames, names + ["Zero move"])
+        self.doc.undo()
+        self.assertEqual(document_state(self.doc), before)
+
+    def test_a_zero_degree_rotation_commits_as_one_step_that_changes_nothing(self):
+        before = document_state(self.doc)
+        names = self.doc.UndoNames
+        s = begin_preview([self.panel, self.other], label="Zero turn")
+        s.rotate(0, App.Vector(4, 4, 0), App.Vector(0, 0, 1))
+        s.commit()
+        self.assertEqual(document_state(self.doc), before)
+        self.assertEqual(self.doc.UndoNames, names + ["Zero turn"])
+
+    def test_a_zero_move_cancels_cleanly(self):
+        before = document_state(self.doc)
+        names = self.doc.UndoNames
+        s = begin_preview([self.panel])
+        s.move(App.Vector(0, 0, 0))
+        s.cancel()
+        self.assertEqual(document_state(self.doc), before)
+        self.assertEqual(self.doc.UndoNames, names)
+
+
+class OneSessionOwnsTheTransaction(unittest.TestCase):
+    """A session needs the document's transaction to itself."""
+
+    def setUp(self):
+        self.doc, self.panel, self.array, self.other = build_scene("owner")
+
+    def test_the_document_reports_a_pending_transaction(self):
+        self.assertFalse(self.doc.HasPendingTransaction)
+        self.doc.openTransaction("edit")
+        self.assertTrue(self.doc.HasPendingTransaction)
+        self.doc.commitTransaction()
+        self.assertFalse(self.doc.HasPendingTransaction)
+        self.doc.openTransaction("edit")
+        self.doc.abortTransaction()
+        self.assertFalse(self.doc.HasPendingTransaction)
+
+    def test_a_pending_transaction_cannot_be_replaced(self):
+        self.doc.openTransaction("first")
+        self.other.Placement = App.Placement(App.Vector(0, 60, 0), App.Rotation())
+        with self.assertRaises(RuntimeError):
+            self.doc.openTransaction("second")
+        self.doc.abortTransaction()
+        self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 50, 0), 1e-9))
+
+    def test_cancel_still_restores_after_something_tried_to_open_a_transaction(self):
+        before = document_state(self.doc)
+        names = self.doc.UndoNames
+        s = begin_preview([self.panel])
+        s.move(App.Vector(10, 0, 0))
+        with self.assertRaises(RuntimeError):
+            self.doc.openTransaction("someone else")
+        s.cancel()
+        self.assertEqual(document_state(self.doc), before)
+        self.assertEqual(self.doc.UndoNames, names)
+        self.assertFalse(self.doc.HasPendingTransaction)
+
+    def test_commit_is_still_one_step_after_something_tried_to_open_a_transaction(self):
+        before = document_state(self.doc)
+        names = self.doc.UndoNames
+        s = begin_preview([self.panel], label="Move panel")
+        s.move(App.Vector(10, 0, 0))
+        with self.assertRaises(RuntimeError):
+            self.doc.openTransaction("someone else")
+        s.commit()
+        self.assertEqual(self.doc.UndoNames, names + ["Move panel"])
+        self.doc.undo()
+        self.assertEqual(document_state(self.doc), before)
+
+    def test_a_claimed_transaction_closes_only_once_its_owner_releases_it(self):
+        # stand-in safeguard, not FreeCAD API: see the Document docstring
+        owner, stranger = object(), object()
+        self.doc.openTransaction("owned")
+        self.doc.claimTransaction(owner)
+        self.other.Placement = App.Placement(App.Vector(0, 60, 0), App.Rotation())
+        for refused in (self.doc.commitTransaction, self.doc.abortTransaction,
+                        lambda: self.doc.claimTransaction(stranger),
+                        lambda: self.doc.releaseTransaction(stranger)):
+            with self.assertRaises(RuntimeError):
+                refused()
+        self.assertTrue(self.doc.HasPendingTransaction)
+        self.doc.releaseTransaction(owner)
+        self.doc.abortTransaction()
+        self.assertFalse(self.doc.HasPendingTransaction)
+        self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 50, 0), 1e-9))
+
+    def test_only_a_pending_transaction_can_be_claimed(self):
+        with self.assertRaises(RuntimeError):
+            self.doc.claimTransaction(object())
+
+    def give_the_document_history(self):
+        """One step to undo and one to redo, both on `other`."""
+        for label, y in (("earlier edit", 60), ("undone edit", 70)):
+            self.doc.openTransaction(label)
+            self.other.Placement = App.Placement(App.Vector(0, y, 0), App.Rotation())
+            self.doc.recompute()
+            self.doc.commitTransaction()
+        self.doc.undo()
+
+    def test_outside_close_attempts_during_a_session_are_refused_and_cancel_is_exact(self):
+        self.give_the_document_history()
+        before = document_state(self.doc)
+        names = self.doc.UndoNames
+        s = begin_preview([self.panel])
+        s.move(App.Vector(10, 0, 0))
+        shown = document_state(self.doc)
+        for outside in (self.doc.commitTransaction, self.doc.abortTransaction,
+                        self.doc.undo, self.doc.redo):
+            with self.assertRaises(RuntimeError):
+                outside()
+            self.assertEqual(document_state(self.doc), shown, outside.__name__)
+        self.assertTrue(s.is_active)
+        self.assertTrue(self.doc.HasPendingTransaction)
+        s.cancel()
+        self.assertEqual(document_state(self.doc), before)
+        self.assertEqual(self.doc.UndoNames, names)
+        # the history the session sat on top of is intact
+        self.assertTrue(self.doc.redo())
+        self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 70, 0), 1e-9))
+
+    def test_outside_close_attempts_during_a_session_are_refused_and_commit_is_once(self):
+        self.give_the_document_history()
+        before = document_state(self.doc)
+        names = self.doc.UndoNames
+        s = begin_preview([self.panel], label="Move panel")
+        s.move(App.Vector(10, 0, 0))
+        shown = document_state(self.doc)
+        for outside in (self.doc.commitTransaction, self.doc.abortTransaction,
+                        self.doc.undo, self.doc.redo):
+            with self.assertRaises(RuntimeError):
+                outside()
+        s.commit()
+        self.assertEqual(document_state(self.doc), shown)
+        self.assertEqual(self.doc.UndoNames, names + ["Move panel"])
+        self.doc.undo()
+        self.assertEqual(document_state(self.doc), before)
+
+    def test_undo_and_redo_work_again_once_the_session_ends(self):
+        self.give_the_document_history()
+        begin_preview([self.panel]).move(App.Vector(10, 0, 0)).cancel()
+        self.assertTrue(self.doc.undo())
+        self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 50, 0), 1e-9))
+        self.assertTrue(self.doc.redo())
+
+    def test_a_session_is_refused_while_the_document_has_a_pending_transaction(self):
+        self.doc.openTransaction("user edit")
+        self.other.Placement = App.Placement(App.Vector(0, 60, 0), App.Rotation())
+        before = document_state(self.doc)
+        with self.assertRaises(RuntimeError):
+            begin_preview([self.panel])
+        self.assertEqual(document_state(self.doc), before)
+        # the user's transaction is still theirs, intact
+        self.doc.commitTransaction()
+        self.assertEqual(self.doc.UndoNames, ["user edit"])
+        self.doc.undo()
+        self.assertTrue(self.other.Placement.Base.isEqual(App.Vector(0, 50, 0), 1e-9))
+
+    def test_a_second_session_is_refused_while_one_is_open(self):
+        first = begin_preview([self.panel])
+        first.move(App.Vector(10, 0, 0))
+        with self.assertRaises(RuntimeError):
+            begin_preview([self.other])
+        self.assertTrue(first.is_active)
+        self.assertTrue(self.panel.Placement.Base.isEqual(App.Vector(15, 7, 0), 1e-9))
+
+    def test_a_new_session_can_open_once_the_last_one_ended(self):
+        begin_preview([self.panel]).commit()
+        begin_preview([self.panel]).cancel()
+        s = begin_preview([self.panel])
+        self.assertTrue(s.is_active)
+
+    def test_a_selection_spanning_two_documents_is_refused(self):
+        doc2 = App.newDocument("owner-2")
+        App.ActiveDocument = doc2
+        stranger = make_rectangle(3, 3, doc=doc2)
+        doc2.recompute()
+        before = (document_state(self.doc), document_state(doc2))
+        names = (self.doc.UndoNames, doc2.UndoNames)
+        with self.assertRaises(ValueError):
+            begin_preview([self.panel, stranger])
+        self.assertEqual((document_state(self.doc), document_state(doc2)), before)
+        self.assertEqual((self.doc.UndoNames, doc2.UndoNames), names)
+        self.assertFalse(self.doc.HasPendingTransaction)
+        self.assertFalse(doc2.HasPendingTransaction)
+
+
+
+class RealApiDocument(App.Document):
+    """A document whose transaction methods have FreeCAD's own signatures.
+
+    FreeCAD's Python API is `openTransaction(name)`, `commitTransaction()`
+    and `abortTransaction()`, positional only, with nothing else. The
+    stand-in's ownership safeguard (`claimTransaction` / `releaseTransaction`)
+    does not exist there, so it is hidden here. Every call is recorded.
+    """
+
+    _NOT_IN_FREECAD = ("claimTransaction", "releaseTransaction")
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.calls = []
+
+    def __getattribute__(self, name):
+        if name in type(self)._NOT_IN_FREECAD:
+            raise AttributeError(name)
+        return super().__getattribute__(name)
+
+    def openTransaction(self, name="", /):
+        self.calls.append(("open", name))
+        App.Document.openTransaction(self, name)
+
+    def commitTransaction(self, /):
+        self.calls.append(("commit",))
+        App.Document.commitTransaction(self)
+
+    def abortTransaction(self, /):
+        self.calls.append(("abort",))
+        App.Document.abortTransaction(self)
+
+
+class WorksOnTheRealTransactionApi(unittest.TestCase):
+    """The preview needs nothing FreeCAD's document does not offer."""
+
+    def setUp(self):
+        self.doc = RealApiDocument("real-api")
+        App.ActiveDocument = self.doc
+        self.panel = make_rectangle(10, 5, placement=turned_placement(), doc=self.doc)
+        self.array = make_ortho_array(self.panel, n_x=3, n_y=1)
+        self.doc.recompute()
+        self.doc.calls.clear()
+
+    def test_the_double_offers_only_the_real_api(self):
+        self.assertFalse(hasattr(self.doc, "claimTransaction"))
+        with self.assertRaises(TypeError):
+            self.doc.openTransaction("x", owner=object())
+        self.assertEqual(self.doc.calls, [])
+
+    def test_a_session_opens_and_cancels_exactly(self):
+        before = document_state(self.doc)
+        s = begin_preview([self.panel], label="Move panel")
+        s.move(App.Vector(10, 0, 0))
+        s.cancel()
+        self.assertEqual(document_state(self.doc), before)
+        self.assertEqual(self.doc.UndoNames, [])
+        self.assertEqual(self.doc.calls, [("open", "Move panel"), ("abort",)])
+
+    def test_a_session_commits_once_and_undoes_to_before(self):
+        before = document_state(self.doc)
+        s = begin_preview([self.panel], label="Move panel")
+        s.move(App.Vector(10, 0, 0))
+        shown = document_state(self.doc)
+        s.commit()
+        self.assertEqual(document_state(self.doc), shown)
+        self.assertEqual(self.doc.UndoNames, ["Move panel"])
+        self.assertEqual(self.doc.calls, [("open", "Move panel"), ("commit",)])
+        self.doc.undo()
+        self.assertEqual(document_state(self.doc), before)
+
+    def test_transactions_here_keep_proxies_by_reference(self):
+        # the model the tests below run under: a transaction does not roll
+        # back a proxy's own attributes
+        self.doc.openTransaction("edit")
+        self.panel.Placement = App.Placement(App.Vector(1, 0, 0), App.Rotation())
+        self.assertEqual(self.panel.Proxy.props_changed, ["Placement"])
+        self.doc.abortTransaction()
+        self.assertEqual(self.panel.Proxy.props_changed, ["Placement"])
+
+    def test_cancel_restores_a_change_record_the_preview_consumed(self):
+        # pending edit on the array; previewing its base makes the preview's
+        # recompute run the array and clear its record. Cancel must put the
+        # record back itself: the transaction will not.
+        self.array.Placement = App.Placement(App.Vector(1, 0, 0), App.Rotation())
+        before = document_state(self.doc)
+        self.assertEqual(before[self.array.Name]["props_changed"], ["Placement"])
+        s = begin_preview([self.panel])
+        s.move(App.Vector(10, 0, 0))
+        self.assertIsNone(getattr(self.array.Proxy, "props_changed", None))
+        s.cancel()
+        self.assertEqual(document_state(self.doc), before)
+
+    def test_cancel_leaves_no_record_behind_for_a_previewed_array(self):
+        before = document_state(self.doc)
+        s = begin_preview([self.array])
+        s.move(App.Vector(100, 0, 0))
+        s.cancel()
+        self.assertEqual(document_state(self.doc), before)
+        moved = App.Placement(App.Vector(5, 0, 0), App.Rotation())
+        self.panel.Placement = moved
+        self.doc.recompute()
+        self.assertTrue(self.array.PlacementList[0].Base.isEqual(App.Vector(5, 0, 0), 1e-9))
+
+    def test_a_session_is_still_refused_over_a_pending_transaction(self):
+        self.doc.openTransaction("user edit")
+        with self.assertRaises(RuntimeError):
+            begin_preview([self.panel])
+        self.assertEqual(self.doc.calls, [("open", "user edit")])
 
 
 if __name__ == "__main__":
