@@ -203,15 +203,9 @@ class Array(DraftLink):
     def execute(self, obj):
         """Derive the placements and publish the shape, every time.
 
-        There is no placement-only shortcut here, unlike a wire. The shortcut
-        rests on a shape depending only on the object's own properties, so
-        that a change to nothing but `Placement` leaves it as it was. An
-        array's copies also depend on its Base: the Base's placement and its
-        whole shape, which may change in the same recompute as the array's
-        own Placement, and which the array's record of its own changes never
-        sees. Proving the published copies still current would cost a
-        rebuild and would have to know every kind of shape; rebuilding is
-        what makes the derived properties describe the shape shown.
+        No placement-only shortcut, unlike a wire: the copies also depend on
+        the Base's placement and shape, which can change in the same
+        recompute and which the array's own change record never sees.
         """
         if not obj.Base:
             self.props_changed_clear()
@@ -282,9 +276,8 @@ def polar_placements(base_placement, center, angle, number, axis, axisvector):
     """The placements of a polar array.
 
     The elements cover `angle` degrees about `axis` through `center`, starting
-    at the base object. `number` counts the elements, the base included: one
-    is the base alone (there is no sweep to divide), and zero or less is no
-    elements at all, as for a rectangular array.
+    at the base object. `number` counts the base: 1 is the base alone, zero
+    or less is no elements.
     """
     if number <= 0:
         return []
@@ -323,12 +316,9 @@ def circ_placements(base_placement, r_distance, tan_distance, axis, center,
 
     Ring `n` sits `n * r_distance` from the centre and carries as many copies
     as fit at `tan_distance` apart, rounded down to a whole multiple of
-    `symmetry`. The base is the first circle, so `circle_number` 1 is the
-    base alone, and zero or less is no elements at all.
-
-    The rings go around `axis`, in global coordinates, about `center` read
-    as an offset from the base's position. The base's own rotation turns
-    each copy; it does not tilt the rings.
+    `symmetry`. The base is the first circle: 1 is the base alone, zero or
+    less is no elements. Rings go around the global `axis` through base
+    position + `center`; the base's rotation turns each copy, not the rings.
     """
     if circle_number <= 0:
         return []
@@ -355,10 +345,7 @@ def circ_placements(base_placement, r_distance, tan_distance, axis, center,
         for ycount in range(0, n):
             npl = base_placement.copy()
             npl.translate(trans)
-            # `rotate` (comp=False) reads both the centre and the axis in the
-            # copy's own frame, so both are converted into it. The ring then
-            # turns about the global `axis` through base position + `center`,
-            # whatever the base's own rotation.
+            # rotate(comp=False) reads centre AND axis in the copy's frame
             to_local = npl.Rotation.inverted()
             npl.rotate(to_local.multVec(center - trans),
                        to_local.multVec(axis),

@@ -41,8 +41,7 @@ class DraftLink(DraftObject):
         `placement` is the array's OWN placement, which is applied on top of
         the derived ones.
 
-        No placements is an answer too: Count 0, an empty PlacementList and
-        a shape with no copies, never what the last non-empty build left.
+        No placements is an answer too: Count 0, [] and an empty shape.
         """
         base = getattr(obj, "Base", None)
 

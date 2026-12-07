@@ -712,22 +712,17 @@ class Document:
     whole document, which is coarse but has exactly the semantics the Draft
     code expects from ``openTransaction`` / ``abortTransaction`` / ``undo``.
 
-    A snapshot keeps each scripted object's Proxy BY REFERENCE, as FreeCAD's
-    transactions do: abort, undo and redo do not roll back what a proxy
-    holds in its own attributes (such as its record of changed properties).
+    Snapshots keep each Proxy by reference, as FreeCAD's do: abort, undo and
+    redo do not roll back a proxy's own attributes (such as `props_changed`).
 
-    One transaction is open at a time. Opening another while one is pending
-    is refused: replacing it would lose its snapshot, so it could no longer
-    be aborted. (FreeCAD auto-commits the pending one instead, which would
-    commit work its owner has not accepted.)
+    One transaction at a time: opening a second while one is pending is
+    refused, since replacing it would lose its snapshot. (FreeCAD
+    auto-commits the pending one instead.)
 
-    ``claimTransaction(owner)`` / ``releaseTransaction(owner)`` are NOT
-    FreeCAD API: they are a stand-in safeguard for a preview that holds the
-    document's transaction while the user decides. While a pending
-    transaction is claimed, commit, abort, undo and redo are refused, so
-    nobody else can close it or rewind the document under it. The
-    transaction methods themselves keep FreeCAD's signatures, and code that
-    uses the claim must work without it, as it would on a real document.
+    ``claimTransaction`` / ``releaseTransaction`` are NOT FreeCAD API: a
+    stand-in safeguard for a preview. While a transaction is claimed, commit,
+    abort, undo and redo are refused. Code using the claim must also work
+    without it, as on a real document.
     """
 
     def __init__(self, name="Unnamed"):

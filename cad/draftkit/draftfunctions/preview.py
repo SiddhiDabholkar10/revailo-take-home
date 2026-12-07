@@ -14,25 +14,17 @@ A `PreviewSession` holds a transformation over a set of objects. While the
 session is open the document shows the transformed state; `commit` makes it
 permanent as a single undoable step and `cancel` puts everything back.
 
-What the session does:
+* One transformation: each `set_transform`, `move` or `rotate` replaces the
+  last, applied to where each object stood when the session opened. A zero
+  move or 0 degree rotation shows the originals.
+* One object is a set of one, expanded like a list; a group's contents are
+  transformed, not the group's own placement.
+* `commit` keeps exactly what was shown as one undo step. `cancel` restores
+  placements and derived state exactly and leaves no undo step.
+* Selected and downstream arrays are recomputed while the preview shows,
+  so they are right after either ending.
 
-* It holds ONE transformation. `set_transform`, `move` and `rotate` each
-  replace the last one, and every object shows the transformation applied
-  to where it stood when the session opened, so dragging back and forth
-  never accumulates. A zero move or a 0 degree rotation is an ordinary
-  transformation: it shows the originals.
-* One object is a set of one. A single object and a list holding it go
-  through the same group expansion and filtering, as `move` and `rotate`
-  do; a group's contents are transformed, the group's own placement is not.
-* `commit` keeps exactly what was shown, as one undo step whose undo
-  returns the document to its state before the session opened. `cancel`
-  restores placements and derived state exactly, downstream objects
-  included, and leaves nothing on the undo stack.
-* Selected arrays and arrays downstream of the selection (an array that
-  moved itself, or one whose base moved) are recomputed while the preview
-  shows, so they are right after a commit as well as after a cancel.
-
-How it does that, and what it refuses, is on `PreviewSession`.
+How, and what it refuses: see `PreviewSession`.
 """
 
 import FreeCAD as App
@@ -44,46 +36,31 @@ from draftutils import utils
 class PreviewSession:
     """A transformation shown over a set of objects before it is committed.
 
-    The session owns one document transaction for its whole life, opened
-    with the session. Everything the preview changes (placements, and the
-    derived state its recomputes rebuild downstream) happens inside it, so:
+    The session owns one document transaction, opened with it:
 
-    * `commit` closes the transaction. The document already shows the
-      transformation, so nothing is re-applied: what is committed is exactly
-      what was shown, and it is one undo step whose undo returns the
-      document to where it was before the session opened.
-    * `cancel` aborts the transaction, which restores every property and
-      touched flag exactly and leaves nothing on the undo stack.
+    * `commit` closes it. Nothing is re-applied, so what is committed is
+      exactly what was shown, as one undo step back to before the session.
+    * `cancel` aborts it, restoring every property and touched flag and
+      leaving no undo step.
 
-    A transaction keeps each scripted object's proxy by reference, so it
-    does not roll back a proxy's record of what changed since its last
-    execute (`props_changed`), and the preview's recomputes clear those
-    records on every object they run, downstream ones included. The session
-    therefore saves every proxy's record when it opens and puts it back on
-    cancel: nothing is left for a later recompute to trip over, and nothing
-    pending before the session is lost. Undo of a committed session cannot
-    do the same (the session is not running then): a record the preview
-    consumed comes back empty, which makes the next recompute rebuild in
-    full rather than take the placement-only shortcut. The result is the
-    same; a record claiming less change than happened is never left.
+    A transaction keeps proxies by reference, so it does not roll back a
+    proxy's `props_changed`, which the preview's recomputes clear. The
+    session saves every record at open and restores it on cancel. Undo
+    cannot (the session is gone by then): a consumed record comes back
+    empty, which only forces a full rebuild, never a missed one.
 
-    One transaction cannot restore two documents, and cannot be shared with
-    whoever opened one already, so a selection spanning documents and a
-    document with a pending transaction are both refused before anything
-    changes.
+    Refused before anything changes: a selection spanning documents (one
+    transaction cannot restore two) and a document with a pending
+    transaction.
 
-    The session calls only FreeCAD's own transaction API:
-    `openTransaction(name)`, `commitTransaction()`, `abortTransaction()`.
-    Where the document also offers `claimTransaction` / `releaseTransaction`
-    (the kernel stand-in does; FreeCAD does not), the session claims its
-    transaction for its whole life, so nothing outside it can commit, abort,
-    undo or redo under it. Without them the session works the same, minus
-    that safeguard.
+    Only FreeCAD's transaction API is called. Where the document also offers
+    `claimTransaction` / `releaseTransaction` (the stand-in does), the
+    session claims its transaction so nothing outside can commit, abort, undo
+    or redo under it; without them it works the same, minus that safeguard.
     """
 
     def __init__(self, objects, label="Preview"):
-        # one object is a set of one: it goes through the same group
-        # expansion and filtering as a list, exactly as move / rotate do
+        # one object is a set of one, expanded like a list (as move / rotate)
         selection = objects if isinstance(objects, list) else [objects]
         self.objects = utils.filter_objects(utils.get_group_contents(selection))
 
@@ -100,9 +77,7 @@ class PreviewSession:
                 "commit or abort it before starting a preview."
             )
 
-        # A group carries no geometry of its own: its contents (already in
-        # the set) are transformed, its own placement is not, as in move /
-        # rotate.
+        # A group has no geometry: its contents move, its placement does not.
         self._transformed = [
             obj for obj in self.objects
             if not obj.isDerivedFrom("App::DocumentObjectGroup") and hasattr(obj, "Placement")
@@ -131,12 +106,9 @@ class PreviewSession:
     def set_transform(self, placement):
         """Show `placement`, applied in global coordinates, over the set.
 
-        A session holds one transformation, not a history: each object shows
-        `placement * original`, where original is the placement it had when
-        the session opened. Setting a new transformation replaces the last
-        one, so dragging back and forth never accumulates, and an identity
-        (a zero move, a 0 deg rotation) shows the originals. Groups in the
-        set keep their own placement; their contents are transformed.
+        Each object shows `placement * original` (its placement when the
+        session opened), so a new transformation replaces the last and an
+        identity shows the originals.
         """
         self._check_active()
         self.transform = App.Placement(placement)
@@ -159,9 +131,7 @@ class PreviewSession:
     def commit(self):
         """Keep what the preview shows, as one undoable step.
 
-        The document already shows the transformation, so closing the
-        session's transaction is all there is to do: re-applying it would
-        commit something other than what was shown.
+        The document already shows it, so this only closes the transaction.
         """
         self._check_active()
         self._safeguard("releaseTransaction")
