@@ -1,4 +1,5 @@
-"""What an array's numbers mean at their edges.
+"""What an array's numbers mean at their edges, and which frame a ring
+is drawn in.
 
 A polar or circular count is how many elements the array holds, the base
 included. So a count of one is the base alone, and a count of zero or less
@@ -8,7 +9,13 @@ computed zero is an answer, exactly as it already is for an ortho array.
 In every scene the base and the array are off the origin and turned, so
 nothing passes only because a placement is the identity. Polar scenes also
 put the centre off the origin; circular scenes keep the default centre.
+
+A circular array's rings go around its Axis, in global coordinates, about
+a centre stated as an offset from the base's position. How the base itself
+is turned decides how each copy is turned, never where the rings lie.
 """
+
+import math
 
 import unittest
 
@@ -195,6 +202,120 @@ class AnOlderFileWithAPolarCountOfZero(Checks):
         base.Placement = App.Placement(App.Vector(1, 2, 0), App.Rotation())
         doc.recompute()
         self.assert_empty(array)
+
+
+BASE_AT = App.Vector(100, 20, 5)
+RING_CENTRE = App.Vector(30, -10, 0)
+TURNS = {
+    "90 deg about X": App.Rotation(App.Vector(1, 0, 0), 90),
+    "37 deg about (1,1,0)": App.Rotation(App.Vector(1, 1, 0), 37),
+}
+AXES = {"Z": App.Vector(0, 0, 1), "X": App.Vector(1, 0, 0)}
+TURNED_CASES = [(f"{t}, axis {a}", TURNS[t], AXES[a]) for t in TURNS for a in AXES]
+TOL = 1e-9
+
+
+def ring_scene(name, turn, axis, center=RING_CENTRE):
+    """A base at BASE_AT turned by `turn`, and a circular array of it (two
+    rings around it, 12 and 25 copies) about `axis`, the array itself
+    placed off the origin and turned."""
+    doc = App.newDocument(name)
+    App.ActiveDocument = doc
+    base = make_rectangle(10, 5, placement=App.Placement(BASE_AT, turn), doc=doc)
+    array = make_circular_array(base, r_distance=50, tan_distance=25, number=3,
+                                axis=axis, center=center, doc=doc)
+    array.Placement = ARRAY_TURN
+    doc.recompute()
+    return doc, base, array
+
+
+def where_the_rings_put_them(base_placement, r_distance, tan_distance, axis,
+                             center, circle_number):
+    """Every element's placement, worked out independently of the array.
+
+    The base is the first element. Ring `k` holds as many copies as fit at
+    `tan_distance` apart around a circle of radius `k * r_distance`. Copy
+    `j` of a ring is the base moved `k * r_distance` along the lead
+    direction (perpendicular to the axis), then turned `j` steps of
+    360 / n degrees about `axis` through base position + `center`, in
+    global coordinates.
+    """
+    lead = App.Vector(1, 0, 0) if axis.x == 0 and axis.z == 0 else App.Vector(0, 1, 0)
+    direction = axis.cross(lead).normalize()
+    pivot = base_placement.Base + center
+    out = [App.Placement(base_placement)]
+    for k in range(1, circle_number):
+        rc = k * r_distance
+        n = math.floor(2 * rc * math.pi / tan_distance)
+        moved = App.Placement(base_placement)
+        moved.Base = moved.Base + App.Vector(direction).multiply(rc)
+        for j in range(n):
+            ring = App.Placement(App.Vector(), App.Rotation(axis, j * (360.0 / n)), pivot)
+            out.append(ring * moved)
+    return out
+
+
+class ARingIsDrawnAroundTheAxisHoweverTheBaseIsTurned(unittest.TestCase):
+    """Turning the base turns each copy; it does not tilt the rings."""
+
+    def assert_same_placements(self, got, want, msg):
+        self.assertEqual(len(got), len(want), msg)
+        for i, (g, w) in enumerate(zip(got, want)):
+            self.assertTrue(g.Base.isEqual(w.Base, TOL),
+                            f"{msg}: element {i} at {g.Base}, want {w.Base}")
+            self.assertTrue(g.Rotation.isSame(w.Rotation, TOL),
+                            f"{msg}: element {i} turned {g.Rotation}, want {w.Rotation}")
+
+    def test_a_turned_base_puts_its_copies_where_an_unturned_one_would(self):
+        for label, turn, axis in TURNED_CASES:
+            with self.subTest(label):
+                _, _, turned = ring_scene("turned", turn, axis)
+                _, _, twin = ring_scene("twin", App.Rotation(), axis)
+                self.assertEqual(turned.Count, twin.Count, label)
+                for i, (p, q) in enumerate(zip(turned.PlacementList, twin.PlacementList)):
+                    self.assertTrue(p.Base.isEqual(q.Base, TOL),
+                                    f"{label}: element {i} at {p.Base}, twin at {q.Base}")
+
+    def test_each_copy_carries_its_ring_turn_on_top_of_the_base_turn(self):
+        for label, turn, axis in TURNED_CASES:
+            with self.subTest(label):
+                _, _, turned = ring_scene("turned", turn, axis)
+                _, _, twin = ring_scene("twin", App.Rotation(), axis)
+                self.assertEqual(turned.Count, twin.Count, label)
+                for i, (p, q) in enumerate(zip(turned.PlacementList, twin.PlacementList)):
+                    want = q.Rotation.multiply(turn)
+                    self.assertTrue(p.Rotation.isSame(want, TOL),
+                                    f"{label}: element {i} turned {p.Rotation}, want {want}")
+
+    def test_every_copy_lies_in_the_plane_through_the_base_across_the_axis(self):
+        for label, turn, axis in TURNED_CASES:
+            with self.subTest(label):
+                _, base, array = ring_scene("plane", turn, axis)
+                unit = App.Vector(axis).normalize()
+                for i, p in enumerate(array.PlacementList):
+                    off_plane = (p.Base - base.Placement.Base).dot(unit)
+                    self.assertAlmostEqual(off_plane, 0.0, delta=TOL,
+                                           msg=f"{label}: element {i} is {off_plane} off the plane")
+
+    def test_an_unturned_base_gets_the_rings_the_centre_describes(self):
+        # passes before the frame fix: pins what Center means (an offset from
+        # the base's position, global axes), so the fix cannot change it
+        for axis_name, axis in AXES.items():
+            with self.subTest(axis=axis_name):
+                _, base, array = ring_scene("unturned", App.Rotation(), axis)
+                self.assert_same_placements(
+                    array.PlacementList,
+                    where_the_rings_put_them(base.Placement, 50, 25, axis, RING_CENTRE, 3),
+                    f"unturned, axis {axis_name}")
+
+    def test_a_turned_base_gets_the_rings_the_centre_describes(self):
+        for label, turn, axis in TURNED_CASES:
+            with self.subTest(label):
+                _, base, array = ring_scene("turned", turn, axis)
+                self.assert_same_placements(
+                    array.PlacementList,
+                    where_the_rings_put_them(base.Placement, 50, 25, axis, RING_CENTRE, 3),
+                    label)
 
 
 if __name__ == "__main__":
