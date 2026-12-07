@@ -21,25 +21,22 @@ import { heightInputToFeet } from "./units.js";
 export class UserError extends Error {}
 
 /**
- * A height the caller typed, in the project's display units, as internal
- * feet. 0 is a height. Anything `parseWallHeight` refuses (null, "",
- * booleans, negatives, "1e3" ...) is a UserError naming what to send instead.
+ * A typed height, in display units, as feet. 0 is a height. Anything
+ * `parseWallHeight` refuses is a UserError.
  */
 function heightInFeet(value, units, what) {
   const unit = units === "metric" ? "metres" : "feet";
   const h = parseWallHeight(value);
   if (h === null) throw new UserError(`${what} must be a number of 0 or more, in ${unit}.`);
   const feet = heightInputToFeet(h, units);
-  // checked again AFTER conversion: a huge number of metres overflows feet
+  // re-checked: a huge number of metres overflows feet
   if (!Number.isFinite(feet)) throw new UserError(`${what} of ${h} ${unit} is too large.`);
   return feet;
 }
 
 /**
- * Run a step that prices measurements. `priceShape` refuses a quantity it
- * cannot make finite with a RangeError; at this surface that is the caller's
- * to fix, so it becomes a UserError. Every operation computes before it
- * assigns, so a refusal leaves the session unchanged.
+ * Run a pricing step, turning `priceShape`'s RangeError into a UserError.
+ * Operations compute before they assign, so a refusal changes nothing.
  */
 function priced(step) {
   try {
@@ -50,7 +47,7 @@ function priced(step) {
   }
 }
 
-/** A wall's height for the tool surface: the one it was priced at, and its source. */
+/** A wall's priced height and its source, for the tool surface. */
 function wallHeightReport(shape, cond) {
   const { height_ft, source } = resolveWallHeight(shape, cond);
   return { height_ft, height_source: source };
@@ -230,7 +227,7 @@ export class Session {
           measure_role: s.measure_role,
           label: s.label,
           computed: s.computed,
-          // the height the wall was priced at, in feet, and whose it is
+          // priced height, in feet, and its source
           ...(s.measure_role === "surface_area" ? wallHeightReport(s, cond) : {}),
           describe: describeShape(s, cond),
         };

@@ -45,9 +45,8 @@ export function conditionRowsToCsv(rows, { projectName = "", units = "imperial" 
 /**
  * The wall schedule: every surface_area measurement with the numbers behind
  * it, so a reviewer can see WHY a wall total is what it is without opening
- * the drawing. Height is the one the wall was priced at; "Height source"
- * (appended last, so existing columns keep their places) says whose it is:
- * "condition" or "override".
+ * the drawing. Height is the priced height; "Height source" (appended last)
+ * is "condition" or "override".
  */
 export function wallScheduleToCsv(shapes, conditions, { units = "imperial" } = {}) {
   const condById = new Map((conditions || []).map((c) => [c.id, c]));

@@ -10,18 +10,16 @@ import { priceShape } from "./pricing.js";
 /**
  * Reprice one sheet's shapes for a new scale, as a unit.
  *
- * Every dimensional shape is priced afresh from its unchanged vertices at the
- * new scale. The cached numbers are never scaled: they are rounded, an area
- * goes with the SQUARE of the scale, and a linear run's vertical legs and a
- * wall's height are not measured off the drawing at all, so no single ratio
- * applied to the cache gives the right answer.
+ * Every dimensional shape is re-priced from its vertices. The cache is never
+ * scaled: it is rounded, areas go with the square of the scale, and vertical
+ * legs and wall heights do not scale at all.
  *
  * @param shapes        every shape on the sheet
  * @param dims          the sheet's logical image size
  * @param feetPerPx     the NEW scale
  * @param conditions    all conditions (for the defaults a shape inherits)
- * @param prevFeetPerPx the scale being replaced. Accepted so existing callers
- *                      keep working; no longer used (see above).
+ * @param prevFeetPerPx the scale being replaced. Unused; kept so existing
+ *                      callers still work.
  */
 export function repriceSheet(shapes, dims, feetPerPx, conditions, prevFeetPerPx = null) {
   const byId = new Map(shapes.map((s) => [s.id, s]));
@@ -35,8 +33,7 @@ export function repriceSheet(shapes, dims, feetPerPx, conditions, prevFeetPerPx 
 
     // A deduct that was reconciled into a parent carries the parent's frozen
     // pre-cut snapshot, so deleting the deduct can put the parent back. That
-    // snapshot holds quantities too, priced against this sheet's scale like
-    // any other: re-price them from the snapshot's own (unchanged) vertices.
+    // snapshot's quantities are re-priced from its own vertices too.
     const prevSnap = shape.origin?.parent_prev;
     const parent = prevSnap && byId.get(shape.cuts_shape_id);
     if (prevSnap && parent) {

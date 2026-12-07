@@ -55,36 +55,28 @@
 // wall that is measured for its length but not painted is a real thing an
 // estimator records.
 //
-// A wall is in exactly one of two states, and both are written explicitly:
+// A wall is in one of two states, always written explicitly:
 //
-//   height_source: "condition"  the wall follows its condition's height and
-//                               re-flows when the condition's height changes.
-//                               The record carries NO `height_ft`.
-//   height_source: "override"   the wall states its own height in `height_ft`,
-//                               a finite number >= 0, and the condition's
-//                               height does not reach it. 0 is a stated
-//                               height: zero wall area, while the length
-//                               still counts (the base still runs along it).
+//   height_source: "condition"  follows its condition's height, live.
+//                               No `height_ft`.
+//   height_source: "override"   its own height in `height_ft`, a finite
+//                               number >= 0. 0 means zero wall area; the
+//                               length still counts.
 //
-// `resolveWallHeight` in pricing.js is the ONE place these become a number.
-// Every surface that prices or reports a wall goes through it.
+// `resolveWallHeight` (pricing.js) is the only place a height is decided.
 //
-// Older records. No build before this one saved `height_source`, so a wall
-// read from an existing file carries at most `height_ft`. It means exactly
-// what the old pricer, `Number(height_ft) || condition`, billed it at:
+// Older records have no `height_source` (no earlier build saved it) and mean
+// what the old pricer, `Number(height_ft) || condition`, billed:
 //
-//   Number(height_ft) finite and > 0        its own height
+//   finite and > 0                          its own height
 //   0 or NaN (absent, null, "", "0", "abc") follows the condition
-//   negative or infinite                    impossible (see below)
+//   negative or infinite                    impossible
 //
-// Load (`parseTakeoffDocument`) writes that state down explicitly and keeps
-// the wall's saved quantities. Two records have no valid height to keep:
-// an older height that is negative or infinite, and an "override" with no
-// usable height. Load moves those to their condition's height, re-prices
-// them and says so in a note. Anywhere else (`resolveWallHeight`) they are
-// refused. Neither ever falls back to the condition's height in silence.
-//
-// New input goes through `parseWallHeight` below.
+// Load writes the state down and keeps the saved quantities. An impossible
+// older height, or an "override" with no usable height, is moved to the
+// condition's height at load, re-priced and noted; anywhere else it throws.
+// Neither falls back to the condition in silence. New input goes through
+// `parseWallHeight`.
 //
 // ---------------------------------------------------------------------------
 // ShapeOrigin
@@ -122,18 +114,14 @@ export const isDimensional = (shape) => DIMENSIONAL_ROLES.includes(shape?.measur
 const PLAIN_DECIMAL = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
 
 /**
- * Read a NEW height (a wall's own, or a condition's) from input, in feet.
+ * Read a new height (a wall's or a condition's), in feet.
  *
- * Accepts a finite number >= 0, or text that is a plain unsigned decimal once
- * trimmed ("12", " 12.5 ", ".5"). Everything else is refused with `null`:
- * `null`, "", booleans, negatives, NaN, Infinity, and text that `Number()`
- * would happily read ("1e3", "0x10", "Infinity") but no estimator typed as a
- * height. `Number(null)` and `Number("")` are 0, which is exactly the
- * valid-looking zero this guard exists to stop.
- *
- * Text is checked again AFTER conversion: a well-formed string can still
- * convert to Infinity (hundreds of digits), or underflow to 0 when it states
- * a positive height. A typed positive height must never become a stated 0.
+ * Accepts a finite number >= 0, or a plain unsigned decimal string once
+ * trimmed ("12", " 12.5 ", ".5"). Anything else gives `null`, including
+ * null, "", booleans and "1e3" / "0x10" / "Infinity": `Number()` reads null
+ * and "" as 0, a zero nobody typed. Text is re-checked after conversion, so
+ * hundreds of digits (Infinity) or a positive value that underflows to 0 are
+ * refused too.
  *
  * @returns {number | null}
  */

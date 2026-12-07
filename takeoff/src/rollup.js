@@ -154,8 +154,8 @@ export function grandTotals(rows) {
 /**
  * Every wall and linear run of ONE condition, in draw order, so an estimator
  * can check a total the way they built it -- line by line. Pure: reads the
- * stored `computed` metrics, never re-measures. A wall's `h` is the height it
- * was priced at and `h_source` says whose it is ("condition" or "override").
+ * stored `computed` metrics, never re-measures. A wall's `h` is its priced
+ * height, `h_source` "condition" or "override".
  */
 export function measurementBreakdown(shapes, conditionId, cond) {
   const rows = [];

@@ -10,11 +10,9 @@ import { priceShape, resolveWallHeight } from "./pricing.js";
 import { mintId, parseWallHeight } from "./model.js";
 
 /**
- * A wall's height STATE, written out explicitly: `{ height_source:
- * "condition" }` for a wall that follows its condition, `{ height_source:
- * "override", height_ft }` for one with a height of its own (0 included).
- * An older record is resolved to what it meant first, so whatever this
- * returns carries no ambiguity forward. Empty for any other role.
+ * A wall's height state, explicit: `{ height_source: "condition" }` or
+ * `{ height_source: "override", height_ft }` (0 included). An older record is
+ * resolved first. Empty for any other role.
  */
 function wallHeightFields(shape) {
   if (shape?.measure_role !== "surface_area") return {};
@@ -27,8 +25,7 @@ function wallHeightFields(shape) {
 /**
  * Lift a shape onto the clipboard. The clipboard entry is deliberately not a
  * whole shape: ids, provenance and cut-out links do not travel with a copy.
- * A wall's height state does travel: the height is not measured off the
- * drawing, so nothing about a paste can change it.
+ * A wall's height state does travel: it is not measured off the drawing.
  */
 export function copyShape(shape) {
   if (!shape) return null;
@@ -95,12 +92,9 @@ export function duplicateShape(shape, sheet, conditions, offset = 0.03) {
 }
 
 /**
- * Give one wall its own height. 0 is a height: zero wall area, length kept.
- * Throws a RangeError (from `priceShape`), changing nothing, if the height is
- * too large to give the wall a finite area.
- *
- * @param heightFt the height in internal FEET: a number, or plain numeric
- *   text (see `parseWallHeight`). Stored as a number.
+ * Give one wall its own height, in feet (see `parseWallHeight`). 0 means
+ * zero wall area, length kept. Throws a RangeError, changing nothing, if the
+ * area would not be finite.
  */
 export function setWallHeight(shape, heightFt, sheet, cond) {
   if (shape.measure_role !== "surface_area") {
@@ -115,8 +109,8 @@ export function setWallHeight(shape, heightFt, sheet, cond) {
 }
 
 /**
- * Put a wall back on its condition's height. The wall keeps no height of its
- * own afterwards: `height_ft` is removed, not zeroed, because 0 is a height.
+ * Put a wall back on its condition's height. `height_ft` is removed, not
+ * zeroed: 0 is a height.
  */
 export function clearWallHeight(shape, sheet, cond) {
   if (shape.measure_role !== "surface_area") return shape;
@@ -129,10 +123,9 @@ export function clearWallHeight(shape, sheet, cond) {
  * Change a condition's default wall height and re-flow the walls that follow
  * it. Sheets are keyed by id so each wall reprices against its own scale.
  *
- * A wall with a height of its own is returned untouched, the same record:
- * the condition's height does not reach it, so nothing about it may move.
- * Throws a RangeError (from `priceShape`), changing nothing, if the height is
- * too large to give a following wall a finite area.
+ * A wall with its own height is returned as the same record, untouched.
+ * Throws a RangeError, changing nothing, if a follower's area would not be
+ * finite.
  */
 export function changeConditionHeight(conditions, shapes, conditionId, heightFt, sheets) {
   const h = parseWallHeight(heightFt);
@@ -160,9 +153,8 @@ export function changeConditionHeight(conditions, shapes, conditionId, heightFt,
 
 /**
  * Move a measurement to a different condition. The measurement keeps its
- * geometry and its own stated values; what it inherits changes. A wall with
- * its own height keeps it; a wall that follows its condition now follows the
- * new one.
+ * geometry and its own stated values (a wall's own height included); what
+ * it inherits changes.
  */
 export function reassignCondition(shape, conditionId, sheet, conditions) {
   const conds = new Map((conditions || []).map((c) => [c.id, c]));

@@ -127,25 +127,18 @@ export function parseTakeoffDocument(raw) {
 }
 
 /**
- * Give a loaded wall an explicit height state (see "Wall height" in
- * model.js), keeping the numbers it was saved with.
+ * Give a loaded wall an explicit height state ("Wall height" in model.js),
+ * keeping its saved numbers. An older wall (no `height_source`) is read as
+ * the old pricer billed it; a stored value that was not a plain number
+ * ("12", "abc", true) adds a note, an absent one does not.
  *
- * No build before this one saved `height_source`, so a wall without one is an
- * older record and means what the old pricer, `Number(height_ft) ||
- * condition`, billed it at. Its quantities are kept as saved. A value that was
- * not a plain number ("12", "abc", true) is read the same way as before and
- * the operator is told; an absent height is normal and says nothing.
- *
- * Some records cannot be kept as saved, and each is reported in `notes`:
- *   - an older height that reads negative or infinite (the old pricer billed
- *     an impossible area), or an "override" with no usable height: the wall
- *     follows its condition and is re-priced from its vertices;
- *   - a wall saved as following its condition that also carries a height of
- *     its own, with an area that does not match its condition's height: it
- *     is re-priced, so it never reports one height beside another's area.
- * On a sheet with no scale none of these can be priced, so the wall loads
- * UNPRICED (no `computed`, as a wall drawn on an unscaled sheet would be) and
- * the doubtful area is kept out of every total until a scale is set.
+ * Repaired, each with a note:
+ *   - an impossible older height, or an "override" with no usable height:
+ *     follows its condition, re-priced from its vertices;
+ *   - a follower with a stray height and an area that does not match its
+ *     condition's height: re-priced.
+ * On a sheet with no scale these load unpriced (no `computed`), so the
+ * doubtful area stays out of every total until a scale is set.
  */
 function settleWallHeight(shape, sheet, cond, notes) {
   const { height_ft: stored, height_source: src, ...rest } = shape;
@@ -163,7 +156,7 @@ function settleWallHeight(shape, sheet, cond, notes) {
     return repairToCondition(follows, stored, sheet, cond, where, notes);
   }
 
-  // An older record (validateShape has already refused any other source).
+  // An older record (validateShape refused any other source).
   const v = Number(stored);
   const plain = stored === undefined || stored === null || stored === "" || typeof stored === "number";
   if (!v) {
@@ -187,8 +180,8 @@ function settleWallHeight(shape, sheet, cond, notes) {
 const unpriced = ({ computed: _computed, ...rest }) => rest;
 
 /**
- * Price a shape during load. A load cannot refuse a file, so a shape that
- * `priceShape` cannot make finite is reported and left unpriced: `null`.
+ * Price a shape during load, or `null` if `priceShape` refuses it: a load
+ * cannot refuse a file, so the caller leaves the shape unpriced.
  */
 function priceAtLoad(shape, sheet, cond, notes) {
   try {
@@ -203,7 +196,7 @@ function priceAtLoad(shape, sheet, cond, notes) {
 const NO_SCALE = "its sheet has no scale yet, so the wall is left unpriced (out of every " +
   "total) until one is set";
 
-/** E1 / E2: put a wall with no valid height on its condition's, loudly. */
+/** Move a wall with no valid height onto its condition's, with a note. */
 function repairToCondition(follows, stored, sheet, cond, where, notes) {
   const oldArea = JSON.stringify(follows.computed?.area_sf ?? null);
   const what = `${where}: saved height ${JSON.stringify(stored)} is not a usable wall height. ` +
@@ -221,10 +214,9 @@ function repairToCondition(follows, stored, sheet, cond, where, notes) {
 }
 
 /**
- * A wall saved as following its condition but also carrying a height of its
- * own. The height is dropped (the record says the condition's applies); the
- * saved quantities are kept only if they ARE what the wall measures now: the
- * condition-height price, or 0 LF / 0 SF on a sheet with no scale yet.
+ * A follower that also carries a height of its own. The height is dropped;
+ * the saved quantities are kept only if they are what the wall measures now
+ * (its condition-height price, or 0 LF / 0 SF on an unscaled sheet).
  */
 function checkStrayHeight(follows, stored, sheet, cond, where, notes) {
   const saved = follows.computed;
@@ -264,10 +256,9 @@ export function emptyDocument() {
  * carried geometry only -- draws fine but reads as 0 in every summer and
  * silently zeroes its condition's totals. Price those, and only those.
  *
- * A wall that arrives with only PART of its quantities (an area but no
- * length, or the reverse) is re-measured in full rather than patched: a fresh
- * length beside an unrelated stored area would be a report that contradicts
- * itself. That changes a saved number, so `notes` says what changed.
+ * A wall with only part of its quantities is re-measured in full, not
+ * patched (a fresh length beside an old area would contradict itself), with
+ * a note.
  *
  * @returns {{ shapes: any[], healed: number, notes: string[] }}
  */
@@ -286,9 +277,8 @@ export function healDocument(doc) {
     const tooFewPoints = (s.verts_norm?.length || 0) < 2;
     const scaled = Boolean(sheet && sheet.feet_per_px);
 
-    // A partial wall that cannot be re-measured (no scale yet, or too few
-    // points to measure at all) is left unpriced: half a record must not
-    // reach a total.
+    // Cannot be re-measured (no scale, or too few points): left unpriced so
+    // half a record never reaches a total.
     if (partialWall && (tooFewPoints || !scaled)) {
       const why = tooFewPoints
         ? "it has fewer than two points, so it cannot be measured; it is left unpriced " +
@@ -324,17 +314,11 @@ export function healDocument(doc) {
 }
 
 /**
- * A reconciled cut-out's frozen parent snapshot must be priced at its sheet's
- * CURRENT scale, or deleting the cut-out restores the parent at a stale one.
- * An older build left the snapshot unrepriced on a rescale, so load re-prices
- * any snapshot that disagrees with its sheet.
- *
- * Stated exception: the snapshot is part of the saved file, so this changes
- * a SAVED number (written on the next save). No reported number moves (a
- * snapshot is not counted anywhere until the cut-out is deleted). Each repair
- * is named in `notes` with the old and new snapshot quantities. A snapshot
- * that cannot be priced at all is left UNPRICED (no `computed`), so deleting
- * the cut-out restores the parent unpriced rather than at a stale area.
+ * Re-price any cut-out's parent snapshot that disagrees with its sheet's
+ * current scale (older builds left it stale on a rescale), so deleting the
+ * cut-out restores the parent correctly. This changes a saved number, though
+ * no reported one, so each repair is noted with old and new quantities. A
+ * snapshot that cannot be priced is left unpriced.
  */
 function settleCutoutSnapshots(shapes, sheetById, condById, notes) {
   const byId = new Map(shapes.map((s) => [s.id, s]));
@@ -349,8 +333,7 @@ function settleCutoutSnapshots(shapes, sheetById, condById, notes) {
         condById.get(parent.condition_id));
     } catch (e) {
       if (!(e instanceof RangeError)) throw e;
-      // Its saved numbers cannot be trusted and cannot be re-priced: leave
-      // the copy UNPRICED, so deleting the cut-out restores no stale area.
+      // Untrusted and unpriceable: leave it unpriced, never stale.
       notes.push(`Cut-out ${s.id}: its saved copy of parent ${parent.id} cannot be priced ` +
         `(${e.message}) The copy is left unpriced, so deleting the cut-out leaves ${parent.id} ` +
         `unpriced (out of every total) until it is redrawn.`);

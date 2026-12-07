@@ -147,9 +147,8 @@ export function scaleFromRatio(r) {
   const n = Number(r);
   if (!Number.isFinite(n) || n <= 0) return null;
   // one paper inch is n real inches, i.e. n/12 real feet, over the number of
-  // IMAGE pixels a paper inch occupies at the render baseline (PX_PER_IN,
-  // not PT_PER_IN): the same rule as the standard table's `ratio(n)`, so
-  // this door agrees with the label and calibration doors
+  // IMAGE pixels per paper inch (PX_PER_IN, not PT_PER_IN), as `ratio(n)`
+  // does, so this door agrees with the other two
   const feet_per_px = n / 12 / PX_PER_IN;
   return { feet_per_px, label: `1:${n}`, source: "imported" };
 }

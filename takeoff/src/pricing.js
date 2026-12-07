@@ -37,16 +37,11 @@ export function linearVerticalFt(shape, cond) {
 }
 
 /**
- * The height a wall (surface_area) measurement is quantified at, and where it
- * came from. The ONE place a wall's height is decided: pricing, the readout,
- * the breakdown, the CSV and the agent API all read it from here, so no two
- * surfaces can quote different heights for the same wall.
- *
- * See "Wall height" in `model.js` for the record states. A stated 0 is a
- * height. A wall that claims a height of its own but carries no usable value,
- * or an older wall whose height is impossible, throws: substituting the
- * condition's height there would quietly price a wall at a number nobody
- * stated.
+ * The height a wall is priced at, and its source. Pricing and every report
+ * read it here, so no two surfaces can quote different heights. States are
+ * described under "Wall height" in model.js. A stated 0 is a height. An
+ * "override" with no usable value, or an impossible older height, throws
+ * rather than quietly using the condition's.
  *
  * @returns {{ height_ft: number, source: "condition" | "override" }}
  */
@@ -67,16 +62,13 @@ export function resolveWallHeight(shape, cond) {
     return { height_ft: own, source: "override" };
   }
 
-  // Only an ABSENT source marks an older record. A source that is present but
-  // is not one of the two states (null and "" included) is a broken record;
-  // `validateShape` refuses it at load for the same reason.
+  // Only an absent source marks an older record; any other value is broken
+  // (`validateShape` refuses it at load too).
   if (src !== undefined) {
     throw new Error(`${who} has an unknown height_source ${JSON.stringify(src)}.`);
   }
 
-  // An older record, written before height_source existed: read it exactly as
-  // the old pricer did (`Number(height_ft) || condition`), so its saved
-  // quantities still describe it.
+  // Older record: read as the old pricer did, so its saved quantities hold.
   const v = Number(shape?.height_ft);
   if (!v) return fromCondition(); // absent, null, "", 0, "0", unreadable text
   if (Number.isFinite(v) && v > 0) return { height_ft: v, source: "override" };
@@ -88,11 +80,7 @@ export function wallHeightFt(shape, cond) {
   return resolveWallHeight(shape, cond).height_ft;
 }
 
-/**
- * True when every quantity a pricing produced is a finite number. A finite
- * height can still overflow once multiplied by a length; a quantity that is
- * Infinity or NaN must never be stored (JSON writes it as null).
- */
+/** True when every quantity is finite (JSON would save Infinity as null). */
 export function isFinitePrice(computed) {
   return Object.values(computed || {}).every((v) => Number.isFinite(v));
 }
@@ -100,11 +88,9 @@ export function isFinitePrice(computed) {
 /**
  * Price one shape against one sheet's scale.
  *
- * Every quantity this returns is a finite number. A shape whose quantities
- * would come out Infinity or NaN (a finite but huge height or vertex, times a
- * length) throws a RangeError instead: no caller may store such a number,
- * and checking here covers every path that prices (set, clear, condition
- * change, reassign, paste, recalibrate, commit, load) at once.
+ * Every quantity returned is finite. A huge height or vertex that would
+ * overflow throws a RangeError instead; checking here covers every path that
+ * prices.
  *
  * @returns {{ area_sf?: number, perimeter_lf?: number, count?: number,
  *             plan_lf?: number, vertical_lf?: number }}
@@ -180,8 +166,7 @@ export function needsMetrics(shape) {
     case "deduct":
       return c.area_sf == null && n >= 3;
     case "surface_area":
-      // A wall needs BOTH its numbers. A measured 0 SF is a number (a wall at
-      // a stated height of 0), not a gap; a missing length or area is a gap.
+      // A wall needs both numbers; 0 SF is a number, not a gap.
       return n >= 2 && (!isFiniteNum(c.area_sf) || !isFiniteNum(c.perimeter_lf));
     case "linear":
       return c.perimeter_lf == null && n >= 2;
