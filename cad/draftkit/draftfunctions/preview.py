@@ -58,11 +58,18 @@ class PreviewSession:
 
     # -- driving the preview ----------------------------------------------
     def set_transform(self, placement):
-        """Show `placement`, applied in global coordinates, over the set."""
+        """Show `placement`, applied in global coordinates, over the set.
+
+        A session holds one transformation, not a history: each object shows
+        `placement * original`, where original is the placement it had when
+        the session opened. Setting a new transformation replaces the last
+        one, so dragging back and forth never accumulates, and an identity
+        (a zero move, a 0 deg rotation) shows the originals.
+        """
         self._check_active()
         self.transform = App.Placement(placement)
         for obj in self.objects:
-            obj.Placement = self.transform * obj.Placement
+            obj.Placement = self.transform * self._originals[obj.Name]
         self.document.recompute()
         return self
 
