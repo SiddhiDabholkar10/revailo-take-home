@@ -12,6 +12,7 @@
 
 import { TAKEOFF_SCHEMA } from "./constants.js";
 import { priceShape, needsMetrics } from "./pricing.js";
+import { priceParentSnapshot } from "./recalibrate.js";
 import { repairConditionMultipliers } from "./multiplier.js";
 import { validateShape, validateCondition, parseWallHeight } from "./model.js";
 import { isFiniteNum } from "./num.js";
@@ -319,7 +320,54 @@ export function healDocument(doc) {
     }
     return { ...s, computed };
   });
-  return { shapes, healed, notes };
+  return { shapes: settleCutoutSnapshots(shapes, sheetById, condById, notes), healed, notes };
+}
+
+/**
+ * A reconciled cut-out's frozen parent snapshot must be priced at its sheet's
+ * CURRENT scale, or deleting the cut-out restores the parent at a stale one.
+ * An older build left the snapshot unrepriced on a rescale, so load re-prices
+ * any snapshot that disagrees with its sheet.
+ *
+ * Stated exception: the snapshot is part of the saved file, so this changes
+ * a SAVED number (written on the next save). No reported number moves (a
+ * snapshot is not counted anywhere until the cut-out is deleted). Each repair
+ * is named in `notes` with the old and new snapshot quantities. A snapshot
+ * that cannot be priced at all is left UNPRICED (no `computed`), so deleting
+ * the cut-out restores the parent unpriced rather than at a stale area.
+ */
+function settleCutoutSnapshots(shapes, sheetById, condById, notes) {
+  const byId = new Map(shapes.map((s) => [s.id, s]));
+  return shapes.map((s) => {
+    const snap = s.origin?.parent_prev;
+    const parent = snap && byId.get(s.cuts_shape_id);
+    const sheet = sheetById.get(s.sheet_id);
+    if (!snap || !parent || !sheet || !sheet.feet_per_px) return s;
+    let fresh;
+    try {
+      fresh = priceParentSnapshot(snap, parent, sheet.dims, sheet.feet_per_px,
+        condById.get(parent.condition_id));
+    } catch (e) {
+      if (!(e instanceof RangeError)) throw e;
+      // Its saved numbers cannot be trusted and cannot be re-priced: leave
+      // the copy UNPRICED, so deleting the cut-out restores no stale area.
+      notes.push(`Cut-out ${s.id}: its saved copy of parent ${parent.id} cannot be priced ` +
+        `(${e.message}) The copy is left unpriced, so deleting the cut-out leaves ${parent.id} ` +
+        `unpriced (out of every total) until it is redrawn.`);
+      const { computed: _stale, ...unpricedSnap } = snap;
+      return { ...s, origin: { ...s.origin, parent_prev: unpricedSnap } };
+    }
+    const old = snap.computed || {};
+    if (old.area_sf === fresh.area_sf && old.perimeter_lf === fresh.perimeter_lf) return s;
+    notes.push(
+      `Cut-out ${s.id} on ${s.sheet_id}: its saved copy of parent ${parent.id} (kept so deleting ` +
+      `the cut-out can restore it) was priced at another scale ` +
+      `(${JSON.stringify(old.area_sf ?? null)} SF, ${JSON.stringify(old.perimeter_lf ?? null)} LF). ` +
+      `Re-priced at this sheet's scale: ${fresh.area_sf} SF, ${fresh.perimeter_lf} LF. ` +
+      `No reported quantity changes.`,
+    );
+    return { ...s, origin: { ...s.origin, parent_prev: { ...snap, computed: fresh } } };
+  });
 }
 
 /** Serialize to the JSON text that actually lands on disk. */
