@@ -13,11 +13,12 @@ import unittest
 from tests import _path  # noqa: F401
 
 import FreeCAD as App
+import Part
 
 from draftfunctions.move import move
 from draftfunctions.preview import begin_preview
 from draftfunctions.rotate import rotate
-from draftmake.make_array import make_ortho_array
+from draftmake.make_array import make_ortho_array, make_polar_array
 from draftmake.make_wire import make_rectangle
 
 
@@ -719,6 +720,285 @@ class AGroupCarriesItsContents(unittest.TestCase):
         rotate(outer2, 25, centre, axis)
         doc.recompute()
         self.assertEqual(document_state(self.doc), document_state(doc))
+
+
+ARRAY_TURN = App.Placement(App.Vector(-20, 30, 0), App.Rotation(App.Vector(0, 0, 1), -15))
+
+
+def derived(array):
+    """What an array derives: Count, PlacementList and its shape's points,
+    as raw numbers, plus the number of copies the shape actually holds and a
+    full description of each copy (a closed and an open outline share their
+    points; a compound's children and a box's height are not points)."""
+    shape = array.Shape
+    return {
+        "Count": array.Count,
+        "PlacementList": [exact(p) for p in array.PlacementList],
+        "children": None if shape is None else len(shape.Children),
+        "points": None if shape is None else [(p.x, p.y, p.z) for p in shape.Points],
+        "copies": None if shape is None else [describe(c) for c in shape.Children],
+    }
+
+
+def describe(shape):
+    """A shape as plain data, all the way down: kind, closed or not, any
+    extra dimension, area, length, points, and the same for each child."""
+    return {
+        "kind": shape.ShapeType,
+        "closed": getattr(shape, "Closed", None),
+        "height": getattr(shape, "Height", None),
+        "area": shape.Area,
+        "length": shape.Length,
+        "points": [(p.x, p.y, p.z) for p in shape.Points],
+        "children": [describe(c) for c in getattr(shape, "Children", [])],
+    }
+
+
+def fresh(kind, base_placement, array_placement, base_edit=None, **params):
+    """A freshly built array on the given placements: the expected values.
+    `base_edit(base)`, when given, changes the base before the array exists."""
+    doc = App.newDocument("fresh")
+    App.ActiveDocument = doc
+    base = make_rectangle(10, 5, placement=base_placement, doc=doc)
+    if base_edit is not None:
+        base_edit(base)
+        doc.recompute()
+    array = kind(base, **params)
+    array.Placement = array_placement
+    doc.recompute()
+    return derived(array)
+
+
+def build_array_scene(name, kind=make_ortho_array, **params):
+    """A base on a turned placement and an array of it, itself placed off
+    the origin and turned, so both frames matter."""
+    doc = App.newDocument(name)
+    App.ActiveDocument = doc
+    base = make_rectangle(10, 5, placement=turned_placement(), doc=doc)
+    array = kind(base, **params)
+    array.Placement = ARRAY_TURN
+    doc.recompute()
+    return doc, base, array
+
+
+ORTHO = dict(n_x=3, n_y=2)
+T = App.Placement(App.Vector(40, -10, 0), App.Rotation(App.Vector(0, 0, 1), 30),
+                  App.Vector(5, 5, 0))
+
+
+class DownstreamArraysAreRightWhenTheSessionEnds(unittest.TestCase):
+    """An array whose base was previewed, an array itself previewed, or
+    both: Count, PlacementList and shape describe the final placements."""
+
+    def assert_consistent(self, array):
+        """Count, PlacementList and the shape's copies describe one thing."""
+        self.assertEqual(array.Count, len(array.PlacementList))
+        self.assertEqual(len(array.Shape.Children), array.Count)
+        for child, pl in zip(array.Shape.Children, array.PlacementList):
+            self.assertEqual(exact(child.Placement), exact(pl))
+
+    def run_case(self, which, end, kind=make_ortho_array, params=ORTHO):
+        doc, base, array = build_array_scene(f"{which}-{end}", kind, **params)
+        before = document_state(doc)
+        selection = {"base": [base], "array": [array], "both": [base, array]}[which]
+        s = begin_preview(selection)
+        s.set_transform(T)
+        moved_base = T * turned_placement() if which in ("base", "both") else turned_placement()
+        moved_array = T * ARRAY_TURN if which in ("array", "both") else ARRAY_TURN
+        expected = fresh(kind, moved_base, moved_array, **params)
+        self.assertEqual(derived(array), expected, "while the preview is showing")
+        if end == "commit":
+            s.commit()
+            self.assertEqual(derived(array), expected)
+        else:
+            s.cancel()
+            self.assertEqual(document_state(doc), before)
+            self.assertEqual(derived(array), fresh(kind, turned_placement(), ARRAY_TURN, **params))
+        self.assert_consistent(array)
+
+    def test_base_previewed_then_committed(self):
+        self.run_case("base", "commit")
+
+    def test_base_previewed_then_cancelled(self):
+        self.run_case("base", "cancel")
+
+    def test_array_previewed_then_committed(self):
+        self.run_case("array", "commit")
+
+    def test_array_previewed_then_cancelled(self):
+        self.run_case("array", "cancel")
+
+    def test_array_and_its_base_previewed_together_then_committed(self):
+        self.run_case("both", "commit")
+
+    def test_array_and_its_base_previewed_together_then_cancelled(self):
+        self.run_case("both", "cancel")
+
+    def test_a_polar_array_and_its_base_previewed_together_then_committed(self):
+        self.run_case("both", "commit", make_polar_array,
+                      dict(number=4, angle=180, center=App.Vector(30, 0, 0)))
+
+    def test_undo_after_both_were_committed_matches_a_fresh_array(self):
+        doc, base, array = build_array_scene("both-undo", **ORTHO)
+        s = begin_preview([base, array])
+        s.set_transform(T)
+        s.commit()
+        doc.undo()
+        doc.recompute()
+        self.assertEqual(derived(array), fresh(make_ortho_array, turned_placement(), ARRAY_TURN, **ORTHO))
+
+    def test_moving_an_array_and_its_base_in_one_recompute_rederives_it(self):
+        # the same situation without a preview: both placements written,
+        # then one recompute
+        doc, base, array = build_array_scene("both-direct", **ORTHO)
+        base.Placement = T * turned_placement()
+        array.Placement = T * ARRAY_TURN
+        doc.recompute()
+        self.assertEqual(derived(array),
+                         fresh(make_ortho_array, T * turned_placement(), T * ARRAY_TURN, **ORTHO))
+
+
+def reshape(base):
+    """A different outline at the same placement: an L instead of a box."""
+    base.Points = [App.Vector(0, 0, 0), App.Vector(12, 0, 0), App.Vector(12, 3, 0),
+                   App.Vector(4, 3, 0), App.Vector(4, 9, 0), App.Vector(0, 9, 0)]
+
+
+def open_up(base):
+    base.Closed = False
+
+
+class CopiesFollowTheBasesGeometry(unittest.TestCase):
+    """The copies are the base's CURRENT shape at the derived placements.
+
+    A change to the base's geometry leaves the derived placements as they
+    were, so placements alone cannot say the copies are still right.
+    """
+
+    def test_base_geometry_and_array_placement_changed_in_one_recompute(self):
+        for edit in (reshape, open_up):
+            doc, base, array = build_array_scene(f"geom-{edit.__name__}", **ORTHO)
+            edit(base)
+            array.Placement = T * ARRAY_TURN
+            doc.recompute()
+            self.assertEqual(derived(array),
+                             fresh(make_ortho_array, turned_placement(), T * ARRAY_TURN,
+                                   base_edit=edit, **ORTHO), edit.__name__)
+
+    def test_a_previewed_array_over_a_base_edited_before_the_session(self):
+        # the base was reshaped and not yet recomputed when the preview of
+        # the array opened: the preview's recompute runs both
+        for end in ("commit", "cancel"):
+            doc, base, array = build_array_scene(f"geom-preview-{end}", **ORTHO)
+            reshape(base)
+            before = document_state(doc)
+            s = begin_preview([array])
+            s.set_transform(T)
+            expected = fresh(make_ortho_array, turned_placement(), T * ARRAY_TURN,
+                             base_edit=reshape, **ORTHO)
+            self.assertEqual(derived(array), expected, "while the preview is showing")
+            if end == "commit":
+                s.commit()
+                self.assertEqual(derived(array), expected)
+            else:
+                s.cancel()
+                self.assertEqual(document_state(doc), before)
+                doc.recompute()
+                self.assertEqual(derived(array),
+                                 fresh(make_ortho_array, turned_placement(), ARRAY_TURN,
+                                       base_edit=reshape, **ORTHO))
+
+    def test_a_compound_base_whose_child_closed_with_the_array_moving(self):
+        # a base whose shape is set directly: a compound holding an open
+        # outline that becomes closed (area 0 -> 50), together with the
+        # array's own placement, in one recompute. The outer shape is a
+        # compound both times, with the same points: only its child changed.
+        outline = [App.Vector(0, 0, 0), App.Vector(10, 0, 0),
+                   App.Vector(10, 5, 0), App.Vector(0, 5, 0)]
+
+        def holding(closed):
+            return Part.makeCompound([Part.makePolygon(outline, closed=closed)])
+
+        doc, base, array = shaped_array_scene("compound", holding(False))
+        base.Shape = holding(True)
+        array.Placement = T * ARRAY_TURN
+        doc.recompute()
+
+        _, _, expected = shaped_array_scene("compound-fresh", holding(True), T * ARRAY_TURN)
+        self.assertEqual(derived(array), derived(expected))
+        self.assertEqual(base.Shape.Area, 50)
+        self.assertEqual(array.Shape.Area, 50 * array.Count)
+
+
+def shaped_array_scene(name, shape, array_placement=ARRAY_TURN):
+    """An array over a plain feature whose shape is set directly."""
+    doc = App.newDocument(name)
+    App.ActiveDocument = doc
+    base = doc.addObject("Part::Feature", "Shaped")
+    base.Shape = shape
+    base.Placement = turned_placement()
+    array = make_ortho_array(base, **ORTHO)
+    array.Placement = array_placement
+    doc.recompute()
+    return doc, base, array
+
+
+class AnArrayWithNoElementsSaysSo(unittest.TestCase):
+    """A computed zero is an answer: Count 0, no placements, no copies."""
+
+    def assert_empty(self, array):
+        self.assertEqual(array.Count, 0)
+        self.assertEqual(array.PlacementList, [])
+        self.assertIsNotNone(array.Shape)
+        self.assertEqual(array.Shape.Children, [])
+        self.assertEqual(array.Shape.Points, [])
+
+    def test_a_populated_array_set_to_zero_elements_reports_none(self):
+        doc, base, array = build_array_scene("zero", **ORTHO)
+        self.assertEqual(array.Count, 6)
+        array.NumberX = 0
+        doc.recompute()
+        self.assert_empty(array)
+
+    def test_each_direction_can_empty_the_array(self):
+        for prop in ("NumberX", "NumberY", "NumberZ"):
+            doc, base, array = build_array_scene(f"zero-{prop}", **ORTHO)
+            setattr(array, prop, 0)
+            doc.recompute()
+            self.assert_empty(array)
+
+    def test_an_array_built_with_zero_elements_reports_none(self):
+        doc, base, array = build_array_scene("zero-built", n_x=0, n_y=2)
+        self.assert_empty(array)
+
+    def test_setting_it_back_repopulates_it(self):
+        doc, base, array = build_array_scene("zero-back", **ORTHO)
+        array.NumberX = 0
+        doc.recompute()
+        array.NumberX = 3
+        doc.recompute()
+        self.assertEqual(derived(array), fresh(make_ortho_array, turned_placement(), ARRAY_TURN, **ORTHO))
+
+    def test_a_preview_over_an_empty_array_commits_and_cancels_cleanly(self):
+        for which in ("array", "base", "both"):
+            for end in ("commit", "cancel"):
+                doc, base, array = build_array_scene(f"zero-{which}-{end}", n_x=0, n_y=2)
+                before = document_state(doc)
+                names = doc.UndoNames
+                selection = {"base": [base], "array": [array], "both": [base, array]}[which]
+                s = begin_preview(selection, label="Drag")
+                s.set_transform(T)
+                self.assert_empty(array)
+                if end == "commit":
+                    s.commit()
+                    self.assert_empty(array)
+                    self.assertEqual(doc.UndoNames, names + ["Drag"])
+                    doc.undo()
+                else:
+                    s.cancel()
+                    self.assertEqual(doc.UndoNames, names)
+                self.assertEqual(document_state(doc), before, f"{which} {end}")
+                self.assert_empty(array)
 
 
 class RealApiDocument(App.Document):
