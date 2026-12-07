@@ -594,6 +594,133 @@ class OneSessionOwnsTheTransaction(unittest.TestCase):
 
 
 
+def build_grouped(name):
+    """A wire inside a group inside an outer group, plus a loose wire.
+
+    Both groups sit on non-identity placements, so a group placement that
+    the preview wrongly transformed would show.
+    """
+    doc = App.newDocument(name)
+    App.ActiveDocument = doc
+    inner_wire = make_rectangle(10, 5, placement=turned_placement(), doc=doc)
+    outer_wire = make_rectangle(4, 4, doc=doc)
+    loose = make_rectangle(2, 2, placement=App.Placement(App.Vector(0, 80, 0), App.Rotation()),
+                           doc=doc)
+    inner = doc.addObject("App::DocumentObjectGroup", "Inner")
+    inner.addObject(inner_wire)
+    inner.Placement = App.Placement(App.Vector(1, 2, 0), App.Rotation(App.Vector(0, 0, 1), 10))
+    outer = doc.addObject("App::DocumentObjectGroup", "Outer")
+    outer.addObject(outer_wire)
+    outer.addObject(inner)
+    outer.Placement = App.Placement(App.Vector(3, 3, 0), App.Rotation())
+    doc.recompute()
+    return doc, outer, inner, outer_wire, inner_wire, loose
+
+
+def drive(session):
+    """The same drag on every session these tests compare."""
+    session.move(App.Vector(40, 0, 0))
+    session.rotate(25, App.Vector(2, -1, 0), App.Vector(0, 0, 1))
+    return session
+
+
+class OneObjectIsASetOfOne(unittest.TestCase):
+    """`begin_preview(x)` and `begin_preview([x])` do the same thing."""
+
+    def names(self, session):
+        return [o.Name for o in session.objects]
+
+    def test_a_single_wire_and_a_list_of_it_open_the_same_objects(self):
+        doc, _, _, _, _, loose = build_grouped("single-wire")
+        s = begin_preview(loose)
+        single = self.names(s)
+        s.cancel()
+        listed = self.names(begin_preview([loose]))
+        self.assertEqual(single, listed)
+        self.assertEqual(single, [loose.Name])
+
+    def test_a_single_group_and_a_list_of_it_open_the_same_objects(self):
+        doc, outer, inner, outer_wire, inner_wire, _ = build_grouped("single-group")
+        s = begin_preview(outer)
+        single = self.names(s)
+        s.cancel()
+        listed = self.names(begin_preview([outer]))
+        self.assertEqual(single, listed)
+        self.assertEqual(set(single), {outer.Name, outer_wire.Name, inner.Name, inner_wire.Name})
+
+    def assert_same_commit(self, pick):
+        """Commit the same drag over `pick(objects)` given alone and in a
+        list, on two identical documents; the documents must end the same."""
+        ended = []
+        for wrap in (lambda o: o, lambda o: [o]):
+            doc, *objects = build_grouped(f"same-commit-{len(ended)}")
+            drive(begin_preview(wrap(pick(objects)), label="Drag")).commit()
+            ended.append((document_state(doc), doc.UndoNames))
+        self.assertEqual(ended[0], ended[1])
+
+    def test_a_single_wire_commits_like_a_list_of_it(self):
+        self.assert_same_commit(lambda objs: objs[4])  # loose
+
+    def test_a_single_group_commits_like_a_list_of_it(self):
+        self.assert_same_commit(lambda objs: objs[0])  # outer
+
+    def test_a_single_group_cancels_exactly(self):
+        doc, outer, *_ = build_grouped("single-group-cancel")
+        before = document_state(doc)
+        drive(begin_preview(outer)).cancel()
+        self.assertEqual(document_state(doc), before)
+
+
+class AGroupCarriesItsContents(unittest.TestCase):
+    """A group has no geometry: its contents move, its own placement does not.
+    That is what the move and rotate commands do with a group."""
+
+    def setUp(self):
+        (self.doc, self.outer, self.inner, self.outer_wire, self.inner_wire,
+         self.loose) = build_grouped("group")
+        self.originals = {o.Name: App.Placement(o.Placement) for o in self.doc.Objects}
+
+    def test_the_contents_move_and_the_groups_do_not(self):
+        for selection in (self.outer, [self.outer]):
+            s = begin_preview(selection)
+            t = App.Placement(App.Vector(40, 0, 0), App.Rotation())
+            s.set_transform(t)
+            for wire in (self.outer_wire, self.inner_wire):
+                self.assertEqual(exact(wire.Placement), exact(t * self.originals[wire.Name]))
+            for group in (self.outer, self.inner):
+                self.assertEqual(exact(group.Placement), exact(self.originals[group.Name]))
+            self.assertEqual(exact(self.loose.Placement), exact(self.originals[self.loose.Name]))
+            s.cancel()
+
+    def test_a_member_listed_beside_its_group_moves_once(self):
+        s = begin_preview([self.outer, self.inner_wire, self.inner])
+        s.move(App.Vector(40, 0, 0))
+        want = App.Placement(App.Vector(40, 0, 0), App.Rotation()) * self.originals[self.inner_wire.Name]
+        self.assertEqual(exact(self.inner_wire.Placement), exact(want))
+
+    def test_a_committed_group_move_equals_the_move_command(self):
+        drive_doc, outer = self.doc, self.outer
+        s = begin_preview(outer)
+        s.move(App.Vector(17, -4, 3))
+        s.commit()
+
+        doc, outer2, *_ = build_grouped("group-move-cmd")
+        move(outer2, App.Vector(17, -4, 3))
+        doc.recompute()
+        self.assertEqual(document_state(drive_doc), document_state(doc))
+
+    def test_a_committed_group_rotation_equals_the_rotate_command(self):
+        centre, axis = App.Vector(2, -1, 0), App.Vector(0, 0, 1)
+        s = begin_preview(self.outer)
+        s.rotate(25, centre, axis)
+        s.commit()
+
+        doc, outer2, *_ = build_grouped("group-rotate-cmd")
+        rotate(outer2, 25, centre, axis)
+        doc.recompute()
+        self.assertEqual(document_state(self.doc), document_state(doc))
+
+
 class RealApiDocument(App.Document):
     """A document whose transaction methods have FreeCAD's own signatures.
 
