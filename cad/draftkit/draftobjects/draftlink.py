@@ -40,21 +40,23 @@ class DraftLink(DraftObject):
 
         `placement` is the array's OWN placement, which is applied on top of
         the derived ones.
+
+        No placements is an answer too: Count 0, an empty PlacementList and
+        a shape with no copies, never what the last non-empty build left.
         """
         base = getattr(obj, "Base", None)
 
-        if placements:
-            obj.Count = len(placements)
-            obj.PlacementList = placements
+        obj.Count = len(placements)
+        obj.PlacementList = placements
 
-            shapes = []
-            if base is not None and base.Shape is not None:
-                for pla in placements:
-                    copy = base.Shape.copy()
-                    copy.Placement = pla
-                    shapes.append(copy)
-            shape = Part.makeCompound(shapes)
-            shape.Placement = placement
-            obj.Shape = shape
+        shapes = []
+        if base is not None and base.Shape is not None:
+            for pla in placements:
+                copy = base.Shape.copy()
+                copy.Placement = pla
+                shapes.append(copy)
+        shape = Part.makeCompound(shapes)
+        shape.Placement = placement
+        obj.Shape = shape
 
         return not self.use_link

@@ -201,8 +201,19 @@ class Array(DraftLink):
 
     # -- recompute ---------------------------------------------------------
     def execute(self, obj):
-        """Derive the placements and publish the shape."""
-        if self.props_changed_placement_only() or not obj.Base:
+        """Derive the placements and publish the shape, every time.
+
+        There is no placement-only shortcut here, unlike a wire. The shortcut
+        rests on a shape depending only on the object's own properties, so
+        that a change to nothing but `Placement` leaves it as it was. An
+        array's copies also depend on its Base: the Base's placement and its
+        whole shape, which may change in the same recompute as the array's
+        own Placement, and which the array's record of its own changes never
+        sees. Proving the published copies still current would cost a
+        rebuild and would have to know every kind of shape; rebuilding is
+        what makes the derived properties describe the shape shown.
+        """
+        if not obj.Base:
             self.props_changed_clear()
             return
 
