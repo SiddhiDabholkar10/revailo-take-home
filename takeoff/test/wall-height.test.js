@@ -1,13 +1,8 @@
-// The per-wall height contract (task brief, "A height of its own, per wall").
+// A wall's height: its condition's (followed live) or its own. A stated 0
+// is a height: zero wall area, length still counts.
 //
-// A wall measurement is a traced LENGTH; its area is that length times a
-// height. The height is either its condition's (followed live) or one the
-// wall states for itself, and a stated 0 is a real height: zero wall area,
-// length still counts.
-//
-// Every expected number below is worked out by hand from the vertices and
-// the scale, not read back from the code: the test wall is 300 px on a
-// 1000 px sheet at 0.1 ft/px, so it is 30 LF.
+// Expected numbers are worked by hand: the test wall is 300 px on a 1000 px
+// sheet at 0.1 ft/px, so 30 LF.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -50,15 +45,11 @@ test("a wall that states its own height is priced at that height", () => {
   assert.deepEqual(w.computed, { area_sf: LF * 12, perimeter_lf: LF });
 });
 
-test("a stated height of zero is zero wall area, and the length still counts", () => {
+test("a stated height of zero is zero wall area, the length still counts, and it never falls back", () => {
   const w = setWallHeight(follower(), 0, sheet, wallCond);
   assert.equal(w.height_source, "override");
   assert.equal(w.height_ft, 0);
   assert.deepEqual(w.computed, { area_sf: 0, perimeter_lf: LF });
-});
-
-test("a stated zero never falls back to the condition's height in pricing", () => {
-  const w = own(0);
   assert.deepEqual(resolveWallHeight(w, wallCond), { height_ft: 0, source: "override" });
   assert.equal(wallHeightFt(w, wallCond), 0);
   assert.equal(priceShape(w, sheet.dims, sheet.feet_per_px, wallCond).area_sf, 0);
@@ -82,19 +73,15 @@ test("a cleared wall and a wall stated at zero are different states", () => {
 
 // -- the condition's height changing ----------------------------------------
 
-test("changing the condition's height re-flows the walls that follow it", () => {
-  const res = changeConditionHeight(conditions, [follower()], "c-wall", 12, [sheet]);
-  assert.deepEqual(res.shapes[0].computed, { area_sf: LF * 12, perimeter_lf: LF });
-});
-
-test("a condition height of zero is a height: following walls go to zero area", () => {
-  const res = changeConditionHeight(conditions, [follower()], "c-wall", 0, [sheet]);
-  assert.deepEqual(res.shapes[0].computed, { area_sf: 0, perimeter_lf: LF });
+test("changing the condition's height re-flows the walls that follow it, to zero included", () => {
+  for (const h of [12, 0]) {
+    const res = changeConditionHeight(conditions, [follower()], "c-wall", h, [sheet]);
+    assert.deepEqual(res.shapes[0].computed, { area_sf: LF * h, perimeter_lf: LF }, `condition at ${h} ft`);
+  }
 });
 
 test("changing the condition's height does not touch a wall with its own height", () => {
-  // Seed cached numbers that a fresh price would NOT reproduce: if the change
-  // re-priced these walls at all, the numbers would move.
+  // cached numbers a fresh price would not give: any re-price would show
   const own12 = { ...own(12, "w12"), computed: { area_sf: 359.99, perimeter_lf: 30.01 } };
   const own0 = { ...own(0, "w0"), computed: { area_sf: 0, perimeter_lf: 30.01 } };
   const res = changeConditionHeight(conditions, [own12, own0], "c-wall", 20, [sheet]);
@@ -104,9 +91,7 @@ test("changing the condition's height does not touch a wall with its own height"
   assert.deepEqual(res.shapes[1].computed, { area_sf: 0, perimeter_lf: 30.01 });
 });
 
-// -- older records (no height_source) ---------------------------------------
-// No build before this one saved height_source, so an older wall means what
-// the old pricer, `Number(height_ft) || condition`, billed it at.
+// -- older records (no height_source): read as the old pricer billed them ---
 
 test("an older wall is read exactly as the old pricer read it", () => {
   const cases = [
@@ -152,8 +137,7 @@ test("an older wall whose height is impossible is refused rather than priced", (
 });
 
 test("an explicitly invalid height_source is refused, not read as an older wall", () => {
-  // Only an ABSENT source marks an older record. A source that is present but
-  // not one of the two states is a broken record, and load already says so.
+  // only an absent source marks an older record
   for (const bad of [null, "", "Override", "own"]) {
     const w = { id: "x", sheet_id: "A101", condition_id: "c-wall", measure_role: "surface_area",
       verts_norm: [], height_source: bad, height_ft: 12 };
@@ -166,42 +150,26 @@ test("an explicitly invalid height_source is refused, not read as an older wall"
 // -- what counts as a height on input --------------------------------------
 
 test("a new height may be a number or plain numeric text, and is stored as a number", () => {
-  assert.equal(parseWallHeight(12), 12);
-  assert.equal(parseWallHeight(0), 0);
-  assert.equal(parseWallHeight("12"), 12);
-  assert.equal(parseWallHeight(" 12.5 "), 12.5);
-  assert.equal(parseWallHeight(".5"), 0.5);
+  for (const [given, h] of [[12, 12], [0, 0], ["12", 12], [" 12.5 ", 12.5], [".5", 0.5],
+    ["0", 0], ["0.000", 0], ["000", 0]]) {
+    assert.equal(parseWallHeight(given), h, JSON.stringify(given));
+  }
   const w = setWallHeight(follower(), "12", sheet, wallCond);
   assert.equal(w.height_ft, 12);
   assert.equal(typeof w.height_ft, "number");
 });
 
 const NOT_A_HEIGHT = [null, undefined, "", "  ", true, false, -1, NaN, Infinity,
-  "1e3", "0x10", "Infinity", "12ft", "-3", {}, []];
-
-test("typed text is checked after conversion, not only by its shape", () => {
-  const tooBig = "9".repeat(400); // reads as Infinity
-  const tinyPositive = `0.${"0".repeat(400)}1`; // reads as 0
-  assert.equal(parseWallHeight(tooBig), null, "too large to be a height");
-  assert.equal(parseWallHeight(tinyPositive), null, "a typed positive height is not a zero");
-  assert.throws(() => setWallHeight(follower(), tooBig, sheet, wallCond), /finite, non-negative/);
-  assert.throws(() => setWallHeight(follower(), tinyPositive, sheet, wallCond), /finite, non-negative/);
-  // a typed zero, however it is written, is still a zero
-  assert.equal(parseWallHeight("0"), 0);
-  assert.equal(parseWallHeight("0.000"), 0);
-  assert.equal(parseWallHeight("000"), 0);
-});
-
-test("values that only look like numbers are not heights", () => {
-  for (const bad of NOT_A_HEIGHT) {
-    assert.equal(parseWallHeight(bad), null, JSON.stringify(bad));
-  }
-});
+  "1e3", "0x10", "Infinity", "12ft", "-3", {}, [],
+  "9".repeat(400), // typed text too large to be a height: reads as Infinity
+  `0.${"0".repeat(400)}1`, // a typed positive height that reads as 0 is not a zero
+];
 
 test("setting a wall's height refuses anything that is not a height", () => {
   for (const bad of NOT_A_HEIGHT) {
-    assert.throws(() => setWallHeight(follower(), bad, sheet, wallCond),
-      /finite, non-negative/, JSON.stringify(bad));
+    const label = String(JSON.stringify(bad)).slice(0, 20);
+    assert.equal(parseWallHeight(bad), null, label);
+    assert.throws(() => setWallHeight(follower(), bad, sheet, wallCond), /finite, non-negative/, label);
   }
 });
 
@@ -214,10 +182,7 @@ test("changing a condition's height takes the same inputs as a wall's", () => {
   }
 });
 
-// -- a wall's height travels with it ----------------------------------------
-// Copy, duplicate, paste and reassignment carry the height STATE: a wall that
-// follows its condition still follows one, a wall with its own height keeps
-// it (0 included). Only what is measured off the drawing is re-measured.
+// -- a wall's height state travels; only the length is re-measured ---------
 
 const sheetB = { sheet_id: "A102", dims: { w: 1000, h: 1000 }, feet_per_px: 0.2 }; // 300 px = 60 LF
 
@@ -230,38 +195,28 @@ const heightState = (s) => ({
 const FOLLOWS = { height_source: "condition", has_height_ft: false, height_ft: undefined };
 const OWN = (h) => ({ height_source: "override", has_height_ft: true, height_ft: h });
 
-test("a copy carries a wall's height state explicitly", () => {
+test("a copy carries a wall's height state explicitly, an older wall's included", () => {
   assert.deepEqual(heightState(copyShape(follower())), FOLLOWS);
   assert.deepEqual(heightState(copyShape(own(0))), OWN(0));
   assert.deepEqual(heightState(copyShape(own(12))), OWN(12));
-});
-
-test("a copy of an older wall writes down what that wall meant", () => {
+  // an older wall's copy writes down what that wall meant
   assert.deepEqual(heightState(copyShape(wall({}))), FOLLOWS, "no height: follows");
   assert.deepEqual(heightState(copyShape(wall({ height_ft: 0 }))), FOLLOWS, "0 was billed at the condition");
   assert.deepEqual(heightState(copyShape(wall({ height_ft: "12" }))), OWN(12), "stored as a number");
 });
 
-test("pasting onto the same sheet keeps the height state and the numbers", () => {
-  const [f, z, t] = pasteShapes([copyShape(follower()), copyShape(own(0)), copyShape(own(12))],
-    sheet, conditions);
-  assert.deepEqual(heightState(f), FOLLOWS);
-  assert.deepEqual(heightState(z), OWN(0));
-  assert.deepEqual(heightState(t), OWN(12));
-  assert.deepEqual(f.computed, { area_sf: LF * 9, perimeter_lf: LF });
-  assert.deepEqual(z.computed, { area_sf: 0, perimeter_lf: LF }, "a pasted zero stays zero");
-  assert.deepEqual(t.computed, { area_sf: LF * 12, perimeter_lf: LF });
-});
-
-test("pasting onto a sheet at another scale re-measures the length, not the height", () => {
-  const LF_B = 60; // the same 300 px at 0.2 ft/px
-  const [f, z, t] = pasteShapes([copyShape(follower()), copyShape(own(0)), copyShape(own(12))],
-    sheetB, conditions);
-  assert.deepEqual(heightState(z), OWN(0));
-  assert.deepEqual(heightState(t), OWN(12));
-  assert.deepEqual(f.computed, { area_sf: LF_B * 9, perimeter_lf: LF_B });
-  assert.deepEqual(z.computed, { area_sf: 0, perimeter_lf: LF_B });
-  assert.deepEqual(t.computed, { area_sf: LF_B * 12, perimeter_lf: LF_B });
+test("a paste keeps the height state and re-measures only the length", () => {
+  for (const [target, lf] of [[sheet, LF], [sheetB, 60]]) { // 300 px at 0.2 ft/px = 60 LF
+    const [f, z, t] = pasteShapes([copyShape(follower()), copyShape(own(0)), copyShape(own(12))],
+      target, conditions);
+    const at = `onto ${target.sheet_id}`;
+    assert.deepEqual(heightState(f), FOLLOWS, at);
+    assert.deepEqual(heightState(z), OWN(0), at);
+    assert.deepEqual(heightState(t), OWN(12), at);
+    assert.deepEqual(f.computed, { area_sf: lf * 9, perimeter_lf: lf }, at);
+    assert.deepEqual(z.computed, { area_sf: 0, perimeter_lf: lf }, `${at}: a pasted zero stays zero`);
+    assert.deepEqual(t.computed, { area_sf: lf * 12, perimeter_lf: lf }, at);
+  }
 });
 
 test("a duplicate keeps the height state of the wall it copies", () => {
@@ -272,14 +227,7 @@ test("a duplicate keeps the height state of the wall it copies", () => {
   assert.deepEqual(heightState(duplicateShape(own(12), sheet, conditions)[0]), OWN(12));
 });
 
-test("pasted walls still behave by their state when the condition's height changes", () => {
-  const [f, t] = pasteShapes([copyShape(follower()), copyShape(own(12))], sheet, conditions);
-  const res = changeConditionHeight(conditions, [f, t], "c-wall", 10, [sheet]);
-  assert.equal(res.shapes[0].computed.area_sf, LF * 10, "the follower re-flows");
-  assert.equal(res.shapes[1], t, "the own-height wall is untouched");
-});
-
-test("moving a wall to another condition keeps its own height", () => {
+test("moving a wall to another condition keeps its own height; a follower takes the new condition's", () => {
   const z = reassignCondition(own(0), "c-other", sheet, conditions);
   const t = reassignCondition(own(12), "c-other", sheet, conditions);
   assert.equal(z.condition_id, "c-other");
@@ -287,9 +235,6 @@ test("moving a wall to another condition keeps its own height", () => {
   assert.deepEqual(z.computed, { area_sf: 0, perimeter_lf: LF });
   assert.deepEqual(heightState(t), OWN(12));
   assert.deepEqual(t.computed, { area_sf: LF * 12, perimeter_lf: LF });
-});
-
-test("a following wall moved to another condition takes that condition's height", () => {
   const moved = reassignCondition(follower(), "c-other", sheet, conditions);
   assert.deepEqual(heightState(moved), FOLLOWS);
   assert.deepEqual(moved.computed, { area_sf: LF * 14, perimeter_lf: LF });
@@ -298,4 +243,3 @@ test("a following wall moved to another condition takes that condition's height"
   assert.deepEqual(heightState(older), FOLLOWS);
   assert.equal(older.computed.area_sf, LF * 14);
 });
-

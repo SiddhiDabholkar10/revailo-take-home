@@ -1,11 +1,6 @@
-// Recalibration contract (task brief: "Changing a sheet's scale changes what
-// its measurements are worth, and nothing else. No vertex moves."; "Geometry
-// is the source of truth, not the quantities.")
-//
-// After any change of scale, every measurement on the sheet must be worth
-// exactly what its unchanged vertices are worth at the new scale: the same
-// numbers a fresh `priceShape` gives. That has to hold whichever way the
-// reprice is reached, including when the previous scale is known.
+// After a scale change every measurement is worth what its unchanged
+// vertices are worth at the new scale (a fresh `priceShape`), whichever way
+// the reprice is reached. No vertex moves.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -92,8 +87,11 @@ test("a rescale re-measures a short wall from its vertices, not from its rounded
   assert.deepEqual(after.computed, { area_sf: 22.21, perimeter_lf: 2.47 });
 });
 
-test("a rescale changes lengths but never a stated height or its source", () => {
-  const after = repriceSheet(sheetShapes(0.1), dims, 0.2, conditions, 0.1);
+test("a rescale changes only what is measured off the drawing: no vertex, count or stated height moves", () => {
+  const before = sheetShapes(0.1);
+  const after = repriceSheet(before, dims, 0.2, conditions, 0.1);
+  after.forEach((s, i) => assert.deepEqual(s.verts_norm, before[i].verts_norm, `${s.id} vertices`));
+  assert.equal(after.find((s) => s.id === "count"), before.find((s) => s.id === "count"));
   const own12 = after.find((s) => s.id === "own12");
   const own0 = after.find((s) => s.id === "own0");
   const follower = after.find((s) => s.id === "follower");
@@ -104,13 +102,6 @@ test("a rescale changes lengths but never a stated height or its source", () => 
   assert.equal(own0.computed.area_sf, 0, "a stated 0 stays zero area at any scale");
   assert.equal(own0.computed.perimeter_lf, 46); // 230 px at 0.2
   assert.equal(own12.computed.area_sf, 54 * 12); // 270 px at 0.2 = 54 LF
-});
-
-test("no vertex moves and a count is untouched by a rescale", () => {
-  const before = sheetShapes(0.1);
-  const after = repriceSheet(before, dims, 0.2, conditions, 0.1);
-  after.forEach((s, i) => assert.deepEqual(s.verts_norm, before[i].verts_norm));
-  assert.equal(after.find((s) => s.id === "count"), before.find((s) => s.id === "count"));
 });
 
 // -- through the agent API, which always knows the old scale ----------------
@@ -124,9 +115,7 @@ test("set_sheet_scale leaves every measurement worth its fresh price", () => {
     assert.deepEqual(s.computed, priceShape(s, sheet.dims, sheet.feet_per_px, condById.get(s.condition_id)),
       `${s.id} after set_sheet_scale`);
   }
-  // Worked by hand: the Lobby is 0.30 x 0.35 of a 2448 x 1584 px sheet,
-  // 734.4 x 554.4 px. At 1/4" = 1'-0" (36 px per foot) that is 20.4 ft x
-  // 15.4 ft = 314.16 SF. The broken shortcut gave 628.32.
+  // by hand: Lobby 734.4 x 554.4 px at 36 px/ft = 20.4 x 15.4 ft = 314.16 SF
   assert.equal(session.shape("shp-floor-a").computed.area_sf, 314.16);
 });
 

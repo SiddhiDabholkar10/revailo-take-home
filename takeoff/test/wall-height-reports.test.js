@@ -1,17 +1,11 @@
-// Reporting a wall's height (task brief: "Anything that reports a wall - the
-// readout text, the CSV wall schedule, the agent tool surface, the
-// line-by-line breakdown - reports the height the wall was actually measured
-// at, and can say whether that height came from the condition or from the
-// wall.") and the agent API's height inputs.
+// Every report (readout, CSV, API, breakdown) quotes the height a wall was
+// priced at and its source; plus the API's height inputs.
 //
-// Expected numbers are worked by hand from the demo drawing, never read back
-// from the code:
+// By hand, from the demo drawing:
 //   shp-wall-a  734.4 px at 18 px/ft = 40.8 LF; own height 0  -> 0 SF
 //   shp-wall-b  554.4 px at 18 px/ft = 30.8 LF; own height 12 -> 369.6 SF
 //   shp-wall-c  856.8 px at 36 px/ft = 23.8 LF; condition 9 ft -> 214.2 SF
-// Displayed LF x height is NOT compared to displayed SF: each is rounded on
-// its own. Each surface's height and source are compared to the resolver, and
-// its area to the hand-worked price.
+// LF x height is not compared to SF: each is rounded on its own.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -80,14 +74,11 @@ test("the line-by-line breakdown quotes the height used and its source", () => {
   assert.equal(rows.length, 3);
 });
 
-test("the CSV wall schedule keeps its columns in order and appends the height source", () => {
-  const [header] = wallScheduleToCsv([], []).split("\n");
-  assert.equal(header, "Sheet,Finish,Label,Length LF,Height ft,Wall SF,Height source");
-});
-
-test("the CSV wall schedule quotes the height each wall was priced at", () => {
+test("the CSV wall schedule quotes the height each wall was priced at, in a new last column for its source", () => {
   const session = threeStates();
-  const lines = wallScheduleToCsv(session.shapes, session.conditions).split("\n").slice(1);
+  const [header, ...lines] = wallScheduleToCsv(session.shapes, session.conditions).split("\n");
+  assert.equal(header, "Sheet,Finish,Label,Length LF,Height ft,Wall SF,Height source",
+    "existing columns kept in order, the new one last");
   assert.deepEqual(lines, [
     "A101,P-2,101 Lobby,40.8,0,0,override",
     "A101,P-2,101 Lobby,30.8,12,369.6,override",
@@ -123,10 +114,8 @@ test("in a metric project the API takes metres, stores feet, and the CSV reports
   assert.equal(header, "Sheet,Finish,Label,Length m,Height m,Wall m2,Height source");
   // 30.8 LF = 9.39 m; 7.874 ft = 2.4 m; 242.52 SF = 22.53 m2
   assert.equal(lines[1], "A101,P-2,101 Lobby,9.39,2.4,22.53,override");
-});
 
-test("in a metric project a condition height is taken in metres", () => {
-  const session = load({ ...demo(), units: "metric" });
+  // a condition height is taken in metres too
   session.set_condition_height({ condition_id: "c-wall", height: 3 });
   assert.ok(Math.abs(session.condition("c-wall").height_ft - 3 / M_PER_FT) < 1e-12);
   assert.equal(session.shape("shp-wall-c").computed.area_sf, 234.25); // 23.8 LF x 9.8425 ft
@@ -166,25 +155,19 @@ test("set_condition_height accepts 0 and plain numbers, and refuses anything els
 const WALL = { sheet_id: "A101", condition_id: "c-wall", measure_role: "surface_area",
   verts_norm: [[0.10, 0.10], [0.40, 0.10]] }; // the same 40.8 LF as shp-wall-a
 
-test("a wall committed without a height is written down as following its condition, and stays so", () => {
-  const session = load(demo());
-  const { id, computed } = session.commit_measurement({ ...WALL });
-  assert.deepEqual(computed, { area_sf: 367.2, perimeter_lf: 40.8 });
-  const made = session.shape(id);
-  assert.equal(made.height_source, "condition");
-  assert.equal("height_ft" in made, false);
-  const back = load(session.save()).shape(id);
-  assert.equal(back.height_source, "condition");
-  assert.equal("height_ft" in back, false);
-});
-
-test("a wall committed with a height keeps it as its own, as a number, through save and load", () => {
-  for (const [given, h] of [["12", 12], [12, 12], [0, 0]]) {
+test("a committed wall is written down in an explicit height state, which survives save and load", () => {
+  // [height_ft given, the state it is written as, the height it is priced at]
+  for (const [given, source, h] of [[undefined, "condition", 9], ["12", "override", 12],
+    [12, "override", 12], [0, "override", 0]]) {
+    const label = `height_ft ${JSON.stringify(given)}`;
     const session = load(demo());
-    const { id, computed } = session.commit_measurement({ ...WALL, height_ft: given });
-    assert.deepEqual(computed, { area_sf: +(40.8 * h).toFixed(2), perimeter_lf: 40.8 }, JSON.stringify(given));
-    const back = load(session.save()).shape(id);
-    assert.deepEqual([back.height_source, back.height_ft], ["override", h], JSON.stringify(given));
+    const { id, computed } = session.commit_measurement(given === undefined ? { ...WALL } : { ...WALL, height_ft: given });
+    assert.deepEqual(computed, { area_sf: +(40.8 * h).toFixed(2), perimeter_lf: 40.8 }, label);
+    for (const [when, w] of [["committed", session.shape(id)], ["reloaded", load(session.save()).shape(id)]]) {
+      assert.equal(w.height_source, source, `${label}, ${when}`);
+      if (source === "condition") assert.equal("height_ft" in w, false, `${label}, ${when}`);
+      else assert.equal(w.height_ft, h, `${label}, ${when}: a number`);
+    }
   }
 });
 
@@ -206,30 +189,22 @@ test("commit_measurement refuses a height that is not one, and a height on anyth
   assert.equal("height_source" in floor, false, "only walls carry a height state");
 });
 
-// -- a height must give finite quantities ----------------------------------
-// A finite height can still be unusable: converting metres to feet, or
-// multiplying by a wall's length, can overflow to Infinity. Such a height is
-// refused, and nothing changes.
+// -- a height that overflows (metres to feet, or times a length) is refused -
 
 const HUGE = Number.MAX_VALUE;
 
-test("a metric height that overflows when converted to feet is refused with a UserError", () => {
-  const session = load({ ...demo(), units: "metric" });
-  const before = JSON.stringify(session.save());
-  assert.throws(() => session.set_measurement_height({ shape_id: "shp-wall-a", height: HUGE }), UserError);
-  assert.throws(() => session.set_condition_height({ condition_id: "c-wall", height: HUGE }), UserError);
-  assert.equal(JSON.stringify(session.save()), before, "nothing changed");
-});
-
-test("a height whose wall area would overflow is refused with a UserError at every API door", () => {
-  const session = load(demo());
-  const before = JSON.stringify(session.save());
-  assert.throws(() => session.set_measurement_height({ shape_id: "shp-wall-a", height: HUGE }), UserError);
-  assert.throws(() => session.set_condition_height({ condition_id: "c-wall", height: HUGE }), UserError);
-  assert.throws(() => session.commit_measurement({ ...WALL, height_ft: HUGE }), UserError);
-  assert.equal(JSON.stringify(session.save()), before, "nothing changed, nothing added");
-  for (const s of session.shapes) {
-    for (const v of Object.values(s.computed || {})) assert.ok(Number.isFinite(v), `${s.id} stays finite`);
+test("a height that would overflow is refused with a UserError at every API door, and nothing changes", () => {
+  // in feet the wall area overflows; in metres the conversion to feet does
+  for (const units of [undefined, "metric"]) {
+    const session = load(units ? { ...demo(), units } : demo());
+    const before = JSON.stringify(session.save());
+    assert.throws(() => session.set_measurement_height({ shape_id: "shp-wall-a", height: HUGE }), UserError);
+    assert.throws(() => session.set_condition_height({ condition_id: "c-wall", height: HUGE }), UserError);
+    assert.throws(() => session.commit_measurement({ ...WALL, height_ft: HUGE }), UserError);
+    assert.equal(JSON.stringify(session.save()), before, `${units || "imperial"}: nothing changed, nothing added`);
+    for (const s of session.shapes) {
+      for (const v of Object.values(s.computed || {})) assert.ok(Number.isFinite(v), `${s.id} stays finite`);
+    }
   }
 });
 
@@ -239,13 +214,16 @@ test("the editing layer never stores a wall quantity that is not finite", () => 
   assert.throws(() => setWallHeight(wallA, HUGE, session.sheet("A101"), session.condition("c-wall")), RangeError);
   assert.throws(() => changeConditionHeight(session.conditions, session.shapes, "c-wall", HUGE, session.sheets),
     RangeError);
+  const conditions = [...session.conditions, { id: "c-huge", finish_tag: "X", height_ft: HUGE }];
+  assert.throws(() => reassignCondition(session.shape("shp-wall-c"), "c-huge", session.sheet("A102"), conditions),
+    RangeError, "moving a wall onto a condition height too large to price");
 });
 
-// A condition with no following walls can hold a huge height, because there
-// is nothing to price when it is set. Every LATER reprice that would reach it
-// must refuse, whichever door it comes through.
+// A condition nobody follows may hold a huge height; any later reprice that
+// reaches it must refuse.
 
-test("clearing a wall onto a condition height too large to price is refused, and nothing changes", () => {
+test("a later reprice that would reach a huge condition height is refused, and nothing changes", () => {
+  // clearing a wall back onto the condition
   const session = load(demo());
   for (const id of ["shp-wall-a", "shp-wall-b", "shp-wall-c"]) {
     session.set_measurement_height({ shape_id: id, height: 10 });
@@ -253,32 +231,24 @@ test("clearing a wall onto a condition height too large to price is refused, and
   session.set_condition_height({ condition_id: "c-wall", height: HUGE }); // nobody follows it yet
   const before = JSON.stringify(session.save());
   assert.throws(() => session.clear_measurement_height({ shape_id: "shp-wall-a" }), UserError);
-  assert.equal(JSON.stringify(session.save()), before);
-});
+  assert.equal(JSON.stringify(session.save()), before, "clear: nothing changed");
 
-test("scaling a sheet whose follower would price at a huge condition height is refused, and nothing changes", () => {
-  const session = new Session({
+  // giving a sheet a scale, so its 0 LF follower suddenly has a length
+  const unscaled = new Session({
     sheets: [{ sheet_id: "S", dims: { w: 1000, h: 1000 }, feet_per_px: null }],
     conditions: [{ id: "c", finish_tag: "P-1", height_ft: 9 }],
     shapes: [],
   });
-  session.commit_measurement({ sheet_id: "S", condition_id: "c", measure_role: "surface_area",
+  unscaled.commit_measurement({ sheet_id: "S", condition_id: "c", measure_role: "surface_area",
     verts_norm: [[0, 0], [0.3, 0]] }); // 0 LF until the sheet has a scale
-  session.set_condition_height({ condition_id: "c", height: HUGE }); // 0 LF x huge = 0: accepted
-  const before = JSON.stringify(session.save());
-  assert.throws(() => session.set_sheet_scale({ sheet_id: "S", label: "1/4\" = 1'-0\"" }), UserError);
-  assert.equal(JSON.stringify(session.save()), before, "the sheet keeps no scale and the wall stays at 0");
-});
-
-test("the editing layer refuses to move a wall onto a condition height too large to price", () => {
-  const { session } = Session.load(demo());
-  const conditions = [...session.conditions, { id: "c-huge", finish_tag: "X", height_ft: HUGE }];
-  assert.throws(() => reassignCondition(session.shape("shp-wall-c"), "c-huge", session.sheet("A102"), conditions),
-    RangeError);
+  unscaled.set_condition_height({ condition_id: "c", height: HUGE }); // 0 LF x huge = 0: accepted
+  const unscaledBefore = JSON.stringify(unscaled.save());
+  assert.throws(() => unscaled.set_sheet_scale({ sheet_id: "S", label: "1/4\" = 1'-0\"" }), UserError);
+  assert.equal(JSON.stringify(unscaled.save()), unscaledBefore, "the sheet keeps no scale and the wall stays at 0");
 });
 
 test("a saved file whose wall height cannot be priced loads with those walls unpriced, and says so", () => {
-  // an older build billed a 1e308 ft condition height as an Infinity area, which JSON saved as null
+  // an older build billed 1e308 ft as an Infinity area, saved by JSON as null
   const raw = demo();
   raw.conditions.find((c) => c.id === "c-wall").height_ft = 1e308;
   for (const w of raw.shapes.filter((x) => x.measure_role === "surface_area")) {

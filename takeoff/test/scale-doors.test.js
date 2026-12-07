@@ -1,11 +1,7 @@
-// The three ways a sheet's scale comes in must agree (scale.js: "A sheet
-// plotted at 1:50 is the same sheet whether the estimator picked "1:50" off
-// the list, typed a known 10 m wall into Calibrate, or the importer read
-// "1:50" out of the file's metadata.").
+// The three scale doors (label, calibration, imported ratio) must agree.
 //
-// Worked by hand: at 1:r one paper inch is r real inches = r/12 ft, and one
-// paper inch is 72 pt x RENDER_SCALE 2 = 144 image px. So 1:r is
-// r / 12 / 144 feet per image pixel; 1:50 is 34.56 px per foot.
+// By hand: at 1:r a paper inch is r/12 ft and 72 pt x RENDER_SCALE 2 = 144
+// image px, so 1:r is r / 12 / 144 ft/px; 1:50 is 34.56 px/ft.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -23,18 +19,13 @@ const demo = () => JSON.parse(readFileSync(join(here, "../fixtures/demo-project.
 const handRatio = (r) => r / 12 / 144;
 const ratios = STANDARD_SCALES.filter((s) => s.label.startsWith("1:")).map((s) => Number(s.label.slice(2)));
 
-test("an imported ratio is the same scale as the same ratio picked off the list", () => {
+test("an imported ratio is the same scale as the same ratio picked off the list, and is named so", () => {
   assert.deepEqual(ratios, [20, 25, 50, 75, 100, 125, 200, 250, 500]);
   for (const r of ratios) {
     const imported = scaleFromRatio(r).feet_per_px;
     assert.ok(Math.abs(imported - handRatio(r)) < 1e-15, `1:${r} is ${handRatio(r)} ft/px`);
     assert.ok(sameScale(imported, scaleFromLabel(`1:${r}`).feet_per_px), `1:${r} agrees with the label door`);
-  }
-});
-
-test("an imported ratio is named as the ratio it is", () => {
-  for (const r of ratios) {
-    assert.equal(describeScale(scaleFromRatio(r).feet_per_px), `1:${r}`);
+    assert.equal(describeScale(imported), `1:${r}`);
   }
 });
 

@@ -1,11 +1,8 @@
-// A reconciled cut-out keeps its parent's frozen pre-cut copy
-// (`origin.parent_prev`) so deleting it can put the parent back "exactly"
-// (editing.js). That copy carries quantities, and they are priced against the
-// sheet's scale like any other: after a rescale, deleting the cut-out must
-// restore the parent at the CURRENT scale.
+// A cut-out keeps its parent's pre-cut copy (`origin.parent_prev`) so
+// deleting it restores the parent. After a rescale, that restore must be at
+// the current scale.
 //
-// Worked by hand: demo parent shp-floor-b before its cut is 0.10 x 0.50 of a
-// 2448 x 1584 px sheet = 244.8 x 792 px.
+// By hand: parent shp-floor-b before its cut is 244.8 x 792 px.
 //   at 1/8" = 1'-0" (18 px/ft): 13.6 ft x 44 ft = 598.4 SF, 115.2 LF
 //   at 1/4" = 1'-0" (36 px/ft):  6.8 ft x 22 ft = 149.6 SF,  57.6 LF
 
@@ -29,28 +26,23 @@ const QUARTER = '1/4" = 1\'-0"';
 const restoredParent = (shapes) =>
   deleteCutout(shapes, "shp-cut-b").shapes.find((s) => s.id === "shp-floor-b").computed;
 
-test("the demo cut-out's saved copy is priced at the sheet's own scale to begin with", () => {
+test("after a rescale, by either door, deleting a cut-out restores its parent at the new scale", () => {
   const { session } = Session.load(demo());
+  // the demo starts right: the saved copy is priced at the sheet's own scale
   assert.deepEqual(session.shape("shp-cut-b").origin.parent_prev.computed, AT_EIGHTH);
   assert.deepEqual(restoredParent(session.shapes), AT_EIGHTH);
-});
 
-test("after a rescale, deleting a cut-out restores its parent at the new scale", () => {
-  const { session } = Session.load(demo());
   const sheet = session.sheet("A101");
   const onSheet = session.shapes.filter((s) => s.sheet_id === "A101");
   const to = scaleFromLabel(QUARTER).feet_per_px;
   for (const prev of [null, sheet.feet_per_px]) {
     const after = repriceSheet(onSheet, sheet.dims, to, session.conditions, prev);
-    assert.deepEqual(restoredParent(after), AT_QUARTER, `old scale ${prev === null ? "unknown" : "known"}`);
+    assert.deepEqual(restoredParent(after), AT_QUARTER, `repriceSheet, old scale ${prev === null ? "unknown" : "known"}`);
   }
-});
 
-test("set_sheet_scale keeps the cut-out's saved copy at the sheet's scale", () => {
-  const { session } = Session.load(demo());
   session.set_sheet_scale({ sheet_id: "A101", label: QUARTER });
-  assert.deepEqual(session.shape("shp-cut-b").origin.parent_prev.computed, AT_QUARTER);
-  assert.deepEqual(restoredParent(session.shapes), AT_QUARTER);
+  assert.deepEqual(session.shape("shp-cut-b").origin.parent_prev.computed, AT_QUARTER, "set_sheet_scale");
+  assert.deepEqual(restoredParent(session.shapes), AT_QUARTER, "set_sheet_scale");
 });
 
 test("rescaling there and back restores the saved copy's original numbers, and its vertices never move", () => {
@@ -64,11 +56,9 @@ test("rescaling there and back restores the saved copy's original numbers, and i
   assert.deepEqual(restoredParent(session.shapes), AT_EIGHTH);
 });
 
-// -- a file saved by the old build after a rescale ---------------------------
-// The old build re-priced every shape on a rescale but left the saved copy at
-// the old scale. Re-pricing that copy at load changes a SAVED number (it is
-// written on the next save), though no reported number moves: a stated
-// exception, so load says so.
+// -- a file the old build saved after a rescale, copy left at the old scale -
+// Load re-prices the copy: a saved number changes (no reported one), so load
+// says so.
 
 /** The demo, rescaled to 1/4" and saved, with the copy left at 1/8" as the old build did. */
 const staleFile = () => {
@@ -88,7 +78,7 @@ test("loading a file with a stale saved copy leaves the current report unchanged
   assert.deepEqual(session.report(), asSaved);
 });
 
-test("loading a file with a stale saved copy re-prices it and says so", () => {
+test("loading a file with a stale saved copy re-prices it, says so, and delete restores the current scale", () => {
   const { session, notes } = Session.load(staleFile());
   assert.deepEqual(session.shape("shp-cut-b").origin.parent_prev.computed, AT_QUARTER);
   const note = notes.find((n) => n.includes("shp-cut-b"));
@@ -99,11 +89,7 @@ test("loading a file with a stale saved copy re-prices it and says so", () => {
   // the repaired copy is what the next save writes
   const saved = session.save().shapes.find((s) => s.id === "shp-cut-b");
   assert.deepEqual(saved.origin.parent_prev.computed, AT_QUARTER);
-});
-
-test("after loading a stale file, deleting the cut-out restores the parent at the current scale", () => {
-  const { session } = Session.load(staleFile());
-  assert.deepEqual(restoredParent(session.shapes), AT_QUARTER);
+  assert.deepEqual(restoredParent(session.shapes), AT_QUARTER, "deleting the cut-out");
 });
 
 test("a file whose saved copy is already current loads with no note", () => {
@@ -114,8 +100,7 @@ test("a file whose saved copy is already current loads with no note", () => {
 });
 
 test("a saved copy that cannot be priced loads unpriced, so deleting the cut-out restores no stale area", () => {
-  // A copy whose outline is absurd (a coordinate of 1e300) cannot be priced
-  // to a finite area. Its saved 598.4 SF must not come back on delete.
+  // an outline at 1e300 cannot be priced; its saved 598.4 SF must not return
   const raw = demo();
   const snap = raw.shapes.find((s) => s.id === "shp-cut-b").origin.parent_prev;
   snap.verts_norm = [[0, 0], [1e300, 0], [1e300, 1e300], [0, 1e300]];

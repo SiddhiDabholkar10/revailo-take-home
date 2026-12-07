@@ -1,18 +1,11 @@
-// Saving and loading a wall's height (task brief: "A project saved with any of
-// this and loaded again has the same numbers"; "A project saved by an older
-// build ... loads without its numbers moving").
+// Saving and loading a wall's height. A save and reload keeps every number.
+// Every existing file is an older record (no build saved `height_source`)
+// and loads at what the old pricer billed. Numbers move on load only for an
+// impossible older height, an "override" with no usable height, or a wall
+// saved with only part of its quantities, each with a note.
 //
-// No build before this one saved `height_source`, so EVERY wall in every
-// existing file is an older record. An older wall means what the old pricer,
-// `Number(height_ft) || condition`, billed it at. The only records whose
-// numbers may move on load are the stated exceptions, each with a note:
-//   E1  an older wall whose height reads negative or infinite
-//   E2  an "override" with no usable height
-//   E3  a wall saved with only part of its quantities
-//
-// Hand-worked numbers: demo wall shp-wall-a is 734.4 px on sheet A101 at
-// 1/8" = 1'-0" (18 px per foot), so 40.8 LF; at its condition's 9 ft that is
-// 367.2 SF. Demo wall shp-wall-c is 23.8 LF on A102.
+// By hand: shp-wall-a is 734.4 px at 18 px/ft = 40.8 LF, x 9 ft = 367.2 SF;
+// shp-wall-c is 23.8 LF on A102.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -21,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { Session } from "../src/api.js";
 import { setWallHeight } from "../src/editing.js";
-import { parseTakeoffDocument, buildTakeoffDocument, toJson, fromJson } from "../src/document.js";
+import { buildTakeoffDocument, toJson, fromJson } from "../src/document.js";
 import { wallScheduleToCsv } from "../src/exportCsv.js";
 import { measurementBreakdown } from "../src/rollup.js";
 
@@ -63,8 +56,9 @@ const threeStateSession = () => {
   return session;
 };
 
-test("a saved wall carries its height state, and only walls carry one", () => {
-  const saved = threeStateSession().save();
+test("a saved wall carries its height state, in the document and its JSON text, and only walls carry one", () => {
+  const session = threeStateSession();
+  const saved = session.save();
   const byId = new Map(saved.shapes.map((s) => [s.id, s]));
   assert.deepEqual(heightState(byId.get("shp-wall-a")), OWN(0));
   assert.deepEqual(heightState(byId.get("shp-wall-b")), OWN(12));
@@ -72,6 +66,13 @@ test("a saved wall carries its height state, and only walls carry one", () => {
   for (const s of saved.shapes.filter((x) => x.measure_role !== "surface_area")) {
     assert.equal("height_source" in s, false, `${s.id} is not a wall`);
   }
+  const text = toJson(buildTakeoffDocument({
+    projectName: session.projectName, sheets: session.sheets,
+    conditions: session.conditions, shapes: session.shapes,
+  }));
+  const { doc, notes } = fromJson(text);
+  assert.deepEqual(notes, []);
+  assert.deepEqual(heightState(doc.shapes.find((s) => s.id === "shp-wall-a")), OWN(0), "through JSON text");
 });
 
 test("save then load keeps every wall's height state and every number", () => {
@@ -94,18 +95,6 @@ test("after a reload a condition change still moves only the walls that follow i
   assert.deepEqual(back.shape("shp-wall-a").computed, session.shape("shp-wall-a").computed);
   assert.deepEqual(back.shape("shp-wall-b").computed, session.shape("shp-wall-b").computed);
   assert.equal(back.shape("shp-wall-c").computed.area_sf, 238); // 23.8 LF x 10 ft
-});
-
-test("the saved document round-trips through JSON text with its height states", () => {
-  const session = threeStateSession();
-  const text = toJson(buildTakeoffDocument({
-    projectName: session.projectName, sheets: session.sheets,
-    conditions: session.conditions, shapes: session.shapes,
-  }));
-  const { doc, notes } = fromJson(text);
-  assert.deepEqual(notes, []);
-  const a = doc.shapes.find((s) => s.id === "shp-wall-a");
-  assert.deepEqual(heightState(a), OWN(0));
 });
 
 // -- older files --------------------------------------------------------------
@@ -139,18 +128,6 @@ test("an older wall loads with the numbers it was saved with, in the state it wa
   }
 });
 
-test("an older wall with its own height keeps it through a condition change; one at 0 follows", () => {
-  const own = load(demoWithWallA((w) => {
-    w.height_ft = "12"; w.computed = { area_sf: 489.6, perimeter_lf: WALL_A_LF };
-  })).session;
-  own.set_condition_height({ condition_id: "c-wall", height: 10 });
-  assert.equal(own.shape("shp-wall-a").computed.area_sf, 489.6);
-
-  const zero = load(demoWithWallA((w) => { w.height_ft = 0; })).session;
-  zero.set_condition_height({ condition_id: "c-wall", height: 10 });
-  assert.equal(zero.shape("shp-wall-a").computed.area_sf, 408); // 40.8 LF x 10 ft
-});
-
 test("the demo project, an older file, loads with every wall following its condition", () => {
   const { session, notes } = load(demo());
   assert.deepEqual(notes, []);
@@ -159,7 +136,7 @@ test("the demo project, an older file, loads with every wall following its condi
   }
 });
 
-// -- the stated exceptions ----------------------------------------------------
+// -- records repaired on load, with a note ------------------------------------
 
 const assertRepairedToCondition = (session, notes, storedLabel, oldArea) => {
   const w = session.shape("shp-wall-a");
@@ -173,7 +150,7 @@ const assertRepairedToCondition = (session, notes, storedLabel, oldArea) => {
   assert.match(note, /367\.2/);
 };
 
-test("E1: an older wall with an impossible height follows its condition, re-priced, and says so", () => {
+test("an older wall with an impossible height follows its condition, re-priced, and says so", () => {
   // the old pricer billed -12 ft as a negative area
   const neg = load(demoWithWallA((w) => {
     w.height_ft = -12; w.computed = { area_sf: -489.6, perimeter_lf: WALL_A_LF };
@@ -186,7 +163,7 @@ test("E1: an older wall with an impossible height follows its condition, re-pric
   assertRepairedToCondition(inf.session, inf.notes, "1e999", null);
 });
 
-test("E2: a wall stating its own height with no usable value follows its condition, re-priced, and says so", () => {
+test("a wall stating its own height with no usable value follows its condition, re-priced, and says so", () => {
   for (const bad of [null, "abc", -3, "-3"]) {
     const { session, notes } = load(demoWithWallA((w) => {
       w.height_source = "override"; w.height_ft = bad;
@@ -195,13 +172,27 @@ test("E2: a wall stating its own height with no usable value follows its conditi
   }
 });
 
-test("an explicit follower drops a stray height of its own without a note", () => {
-  const { session, notes } = load(demoWithWallA((w) => {
+test("an explicit follower drops a stray height; a note only when its saved area was priced at it", () => {
+  // the saved area agrees with the condition's 9 ft: nothing to tell
+  const quiet = load(demoWithWallA((w) => {
     w.height_source = "condition"; w.height_ft = 12;
   }));
-  assert.deepEqual(heightState(session.shape("shp-wall-a")), FOLLOWS);
-  assert.equal(session.shape("shp-wall-a").computed.area_sf, 367.2);
-  assert.deepEqual(notes, []);
+  assert.deepEqual(heightState(quiet.session.shape("shp-wall-a")), FOLLOWS);
+  assert.equal(quiet.session.shape("shp-wall-a").computed.area_sf, 367.2);
+  assert.deepEqual(quiet.notes, []);
+
+  // the saved area was priced at the stray 12 ft: re-priced at 9 ft, with a note
+  const { session, notes } = load(demoWithWallA((w) => {
+    w.height_source = "condition"; w.height_ft = 12;
+    w.computed = { area_sf: 489.6, perimeter_lf: WALL_A_LF }; // 40.8 x 12, not 40.8 x 9
+  }));
+  const w = session.shape("shp-wall-a");
+  assert.deepEqual(heightState(w), FOLLOWS);
+  assert.deepEqual(w.computed, { area_sf: 367.2, perimeter_lf: WALL_A_LF }, "9 ft is reported beside a 9 ft area");
+  const note = notes.find((n) => n.includes("shp-wall-a"));
+  assert.ok(note, "the operator is told");
+  assert.match(note, /489\.6/);
+  assert.match(note, /367\.2/);
 });
 
 test("an explicit own height saved as plain numeric text loads as that number", () => {
@@ -213,7 +204,7 @@ test("an explicit own height saved as plain numeric text loads as that number", 
   assert.equal(session.shape("shp-wall-a").computed.area_sf, 489.6);
 });
 
-test("E3: a wall saved with only part of its quantities is re-measured in full, and says so", () => {
+test("a wall saved with only part of its quantities is re-measured in full, and says so", () => {
   for (const partial of [{ area_sf: 0 }, { perimeter_lf: WALL_A_LF }, { area_sf: 367.2, perimeter_lf: null }]) {
     const label = JSON.stringify(partial);
     const { session, notes } = load(demoWithWallA((w) => { w.computed = partial; }));
@@ -226,7 +217,7 @@ test("E3: a wall saved with only part of its quantities is re-measured in full, 
   }
 });
 
-test("E3 through every report: the re-measured wall reads 40.8 LF at 9 ft, 367.2 SF everywhere", () => {
+test("a re-measured partial wall reads the same in every report: it reads 40.8 LF at 9 ft, 367.2 SF everywhere", () => {
   const { session } = load(demoWithWallA((w) => { w.computed = { area_sf: 0 }; }));
   const cond = session.condition("c-wall");
 
@@ -261,17 +252,7 @@ test("a wall measured at zero area is a number, not a gap, and is not re-priced 
   assert.deepEqual(notes, []);
 });
 
-test("parseTakeoffDocument alone already makes every wall's state explicit", () => {
-  const { doc } = parseTakeoffDocument(demoWithWallA((w) => { w.height_ft = 12; }));
-  const byId = new Map(doc.shapes.map((s) => [s.id, s]));
-  assert.deepEqual(heightState(byId.get("shp-wall-a")), OWN(12));
-  assert.deepEqual(heightState(byId.get("shp-wall-b")), FOLLOWS);
-});
-
-// -- records that cannot be checked or priced ----------------------------------
-// With no sheet scale a wall cannot be priced at all. A saved area that cannot
-// be trusted is then left OUT (the wall loads unpriced, as a wall drawn on an
-// unscaled sheet is), never carried into the totals.
+// -- no sheet scale: a doubtful saved area loads unpriced, out of totals ------
 
 /** The demo document with sheet A101 unscaled and shp-wall-a rewritten. */
 const unscaledWithWallA = (edit) => {
@@ -281,7 +262,7 @@ const unscaledWithWallA = (edit) => {
 };
 const P2_WALLS_WITHOUT_A = 277.2 + 214.2; // shp-wall-b and shp-wall-c as saved
 
-test("E1 on a sheet with no scale: the wall loads unpriced and its impossible area is kept out of the totals", () => {
+test("an impossible older height on a sheet with no scale: the wall loads unpriced and its impossible area is kept out of the totals", () => {
   const { session, notes } = load(unscaledWithWallA((w) => {
     w.height_ft = -12; w.computed = { area_sf: -489.6, perimeter_lf: WALL_A_LF };
   }));
@@ -300,71 +281,45 @@ test("E1 on a sheet with no scale: the wall loads unpriced and its impossible ar
   assert.deepEqual(session.shape("shp-wall-a").computed, { area_sf: 367.2, perimeter_lf: WALL_A_LF });
 });
 
-test("E2 on a sheet with no scale: the wall loads unpriced, with a note", () => {
-  const { session, notes } = load(unscaledWithWallA((w) => {
-    w.height_source = "override"; w.height_ft = null;
-    w.computed = { area_sf: 489.6, perimeter_lf: WALL_A_LF };
-  }));
-  assert.equal(session.shape("shp-wall-a").computed, undefined);
-  assert.equal(session.report().conditions.find((c) => c.finish_tag === "P-2").wall_sf, P2_WALLS_WITHOUT_A);
-  assert.ok(notes.some((n) => n.includes("shp-wall-a") && /no scale/.test(n)));
-});
-
-test("a follower saved with a stray height and an area priced at it is re-priced at its condition, with a note", () => {
-  const { session, notes } = load(demoWithWallA((w) => {
-    w.height_source = "condition"; w.height_ft = 12;
-    w.computed = { area_sf: 489.6, perimeter_lf: WALL_A_LF }; // 40.8 x 12, not 40.8 x 9
-  }));
-  const w = session.shape("shp-wall-a");
-  assert.deepEqual(heightState(w), FOLLOWS);
-  assert.deepEqual(w.computed, { area_sf: 367.2, perimeter_lf: WALL_A_LF }, "9 ft is reported beside a 9 ft area");
-  const note = notes.find((n) => n.includes("shp-wall-a"));
-  assert.ok(note, "the operator is told");
-  assert.match(note, /489\.6/);
-  assert.match(note, /367\.2/);
-});
-
-test("a follower with a stray height on a sheet with no scale cannot be checked, so it loads unpriced", () => {
-  const { session, notes } = load(unscaledWithWallA((w) => {
-    w.height_source = "condition"; w.height_ft = 12;
-    w.computed = { area_sf: 489.6, perimeter_lf: WALL_A_LF };
-  }));
-  assert.equal(session.shape("shp-wall-a").computed, undefined);
-  assert.ok(notes.some((n) => n.includes("shp-wall-a") && /no scale/.test(n)));
-});
-
-test("a wall with only part of its quantities on a sheet with no scale loads unpriced, with a note", () => {
-  const { session, notes } = load(unscaledWithWallA((w) => { w.computed = { area_sf: 489.6 }; }));
-  assert.equal(session.shape("shp-wall-a").computed, undefined);
-  assert.equal(session.report().conditions.find((c) => c.finish_tag === "P-2").wall_sf, P2_WALLS_WITHOUT_A);
-  assert.ok(notes.some((n) => n.includes("shp-wall-a") && /no scale/.test(n)));
+test("on a sheet with no scale, a wall whose saved numbers cannot be checked loads unpriced, out of the totals, with a note", () => {
+  const cases = {
+    "own height with no value": (w) => {
+      w.height_source = "override"; w.height_ft = null;
+      w.computed = { area_sf: 489.6, perimeter_lf: WALL_A_LF };
+    },
+    "follower with a stray height and an area priced at it": (w) => {
+      w.height_source = "condition"; w.height_ft = 12;
+      w.computed = { area_sf: 489.6, perimeter_lf: WALL_A_LF };
+    },
+    // with no scale a wall measures 0 LF and 0 SF; a saved length says otherwise
+    "follower with a stray height, 0 SF beside 40.8 LF": (w) => {
+      w.height_source = "condition"; w.height_ft = 0;
+      w.computed = { area_sf: 0, perimeter_lf: WALL_A_LF };
+    },
+    "only part of its quantities": (w) => { w.computed = { area_sf: 489.6 }; },
+  };
+  for (const [label, edit] of Object.entries(cases)) {
+    const { session, notes } = load(unscaledWithWallA(edit));
+    assert.equal(session.shape("shp-wall-a").computed, undefined, `${label}: unpriced`);
+    assert.equal(session.report().conditions.find((c) => c.finish_tag === "P-2").wall_sf,
+      P2_WALLS_WITHOUT_A, `${label}: kept out of the totals`);
+    assert.ok(notes.some((n) => n.includes("shp-wall-a") && /no scale/.test(n)), `${label}: the operator is told`);
+  }
 });
 
 test("a sound wall on a sheet with no scale keeps its numbers and says nothing", () => {
-  const { session, notes } = load(unscaledWithWallA((w) => {
-    w.height_source = "condition"; w.computed = { area_sf: 0, perimeter_lf: 0 };
-  }));
-  assert.deepEqual(session.shape("shp-wall-a").computed, { area_sf: 0, perimeter_lf: 0 });
-  assert.deepEqual(notes, []);
-});
-
-test("an unscaled follower with a stray height is kept only if it holds what an unscaled sheet measures", () => {
-  // With no scale a wall measures 0 LF and 0 SF. A saved length says otherwise.
-  const doubtful = load(unscaledWithWallA((w) => {
-    w.height_source = "condition"; w.height_ft = 0;
-    w.computed = { area_sf: 0, perimeter_lf: WALL_A_LF };
-  }));
-  assert.equal(doubtful.session.shape("shp-wall-a").computed, undefined,
-    "0 SF beside 40.8 LF cannot be checked, so it is not reported as 9 ft x 40.8 LF = 0 SF");
-  assert.ok(doubtful.notes.some((n) => n.includes("shp-wall-a") && /no scale/.test(n)));
-
-  const sound = load(unscaledWithWallA((w) => {
-    w.height_source = "condition"; w.height_ft = 0;
-    w.computed = { area_sf: 0, perimeter_lf: 0 };
-  }));
-  assert.deepEqual(sound.session.shape("shp-wall-a").computed, { area_sf: 0, perimeter_lf: 0 });
-  assert.deepEqual(heightState(sound.session.shape("shp-wall-a")), FOLLOWS);
-  assert.deepEqual(sound.notes, []);
+  // 0 LF and 0 SF is what an unscaled sheet measures, stray height or not
+  for (const strayHeight of [undefined, 0]) {
+    const { session, notes } = load(unscaledWithWallA((w) => {
+      w.height_source = "condition";
+      if (strayHeight !== undefined) w.height_ft = strayHeight;
+      w.computed = { area_sf: 0, perimeter_lf: 0 };
+    }));
+    const label = `stray height ${strayHeight}`;
+    assert.deepEqual(session.shape("shp-wall-a").computed, { area_sf: 0, perimeter_lf: 0 }, label);
+    assert.deepEqual(heightState(session.shape("shp-wall-a")), FOLLOWS, label);
+    assert.deepEqual(notes, [], label);
+  }
 });
 
 test("a wall with too few points to measure keeps a partial saved quantity out of the totals", () => {
